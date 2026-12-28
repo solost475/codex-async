@@ -17,7 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from codex_async.paths import _is_windows_interop_path, get_db_path, read_bounded_log
-from codex_async.proc import is_pid_alive
+from codex_async.proc import is_pid_alive, send_control_request
 from codex_async.store import TaskStore
 from codex_async.wakeup import format_result
 
@@ -200,6 +200,16 @@ class CodexAsyncTestCase(unittest.TestCase):
             time.sleep(0.08)
         return store.get_task(task_id) or {}
 
+    def wait_for_control(self, task_id: str) -> Path:
+        store = TaskStore(get_db_path(self.state_dir))
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            task = store.get_task(task_id)
+            if task and task["control_path"] and Path(task["control_path"]).exists():
+                return Path(task["control_path"])
+            time.sleep(0.05)
+        self.fail(f"Control channel unavailable for {task_id}")
+
     # ---------- Tests ----------
 
     def test_01_sync_fast_command_returns_directly_without_wakeup(self) -> None:
@@ -360,14 +370,20 @@ class CodexAsyncTestCase(unittest.TestCase):
                 "--",
                 sys.executable,
                 "-c",
-                f"import time; time.sleep(0.5); print('BURST_{idx}')",
+                f"import sys; sys.stdin.read(); print('BURST_{idx}')",
                 thread_id="thread-coalesce",
                 debounce_sec=0.8,
                 check=True,
             )
             tids.append(json.loads(res.stdout)["task_id"])
 
-        wakeups = self.wait_for_wakeups(1, timeout=12.0)
+        # Synchronize exits, since starting three interpreters on a busy runner
+        # can take longer than the entire coalescing window.
+        channels = [self.wait_for_control(tid) for tid in tids]
+        for channel in channels:
+            reply = send_control_request(channel, {"action": "eof"})
+            self.assertTrue(reply.get("ok"), reply)
+        self.wait_for_wakeups(1, timeout=12.0)
         time.sleep(1.0)
         wakeups = self.read_wakeups()
         self.assertEqual(len(wakeups), 1, f"Expected 1 coalesced wakeup, got {len(wakeups)}: {wakeups}")
@@ -439,13 +455,7 @@ class CodexAsyncTestCase(unittest.TestCase):
             check=True,
         )
         task_id = json.loads(res.stdout)["task_id"]
-        store = TaskStore(get_db_path(self.state_dir))
-        deadline = time.monotonic() + 8.0
-        while time.monotonic() < deadline:
-            t = store.get_task(task_id)
-            if t and t.get("control_path") and Path(t["control_path"]).exists():
-                break
-            time.sleep(0.05)
+        self.wait_for_control(task_id)
 
         sres = self.run_cli("send-input", task_id, "--text", "confirm-yes", "--newline", "--json", check=True)
         sdata = json.loads(sres.stdout)
