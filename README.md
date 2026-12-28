@@ -16,7 +16,9 @@
 
 ```text
 请帮我安装 https://github.com/Solost475/codex-async
-克隆仓库，运行 install.py，再用 codex-async doctor 检查安装结果。
+克隆后运行 python3 install.py --agent（Windows 用 python）。
+若需选择，请用选项弹窗让我选更新方式，推荐第 1 项。
+按我的选择加 --update-mode 1、2 或 3 完成安装，再用 codex-async doctor 检查。
 ```
 
 <details>
@@ -42,7 +44,7 @@ python3 install.py
 
 </details>
 
-安装一次即可跨项目使用。默认包含命令行工具、Codex 技能、进度卡片和用户级指令。[安装选项](docs/guide.md#安装选项)
+安装一次即可跨项目使用。默认每天检查稳定版，任务空闲时静默更新。也可选择弹窗确认或关闭自动检查。[更新设置](docs/guide.md#更新设置)
 
 ## 快速上手
 

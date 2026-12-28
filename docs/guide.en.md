@@ -35,6 +35,22 @@ codex-async install-skill
 codex-async doctor
 ```
 
+## Update settings
+
+Press Enter on first install to select **1**. Reinstalling preserves the saved choice. To enable updates on an older installation, run `git pull --ff-only` in the original clone and rerun the installer once.
+
+| Option | Behavior | Change anytime |
+| --- | --- | --- |
+| 1 · Silent automatic updates (recommended) | Check daily for a stable release and install when idle. | `codex-async upgrade --mode 1` |
+| 2 · Ask before updating | Choose to install now, get a reminder later, or skip this release. | `codex-async upgrade --mode 2` |
+| 3 · Stay on this version | Turn off automatic checks and upgrade manually. | `codex-async upgrade --mode 3` |
+
+Run `codex-async doctor` to see `update_mode`, `codex-async upgrade --check` to check for a release, or `codex-async upgrade` to install it manually. The local progress card service checks daily while running. A missed check runs on the next use. Installation waits for training, tests and other finite tasks to finish. The dialog requires a desktop session. Use the manual commands on headless systems.
+
+**Agent installation** supports `--agent` on both `install.py` and `codex-async install-skill`. When the first command returns `choice_required`, the assistant should show the three options in order using the client's picker, recommending option 1. If the picker is unavailable, ask in the conversation. Then repeat the original command with `--update-mode 1`, `--update-mode 2`, or `--update-mode 3` according to the user's choice. For unattended installation, pass the option directly.
+
+Updates come from [stable GitHub releases](https://github.com/solost475/codex-async/releases). When the maintainer pushes a `vX.Y.Z` tag matching the package version, CI builds and publishes a wheel after tests pass. The client verifies its SHA-256 digest and version before installation. For `install.py` deployments, a failed post-install check restores the previous package.
+
 ## Background jobs
 
 Send this prompt in a Codex chat in any project. If `$codex-async` is missing, restart Codex to load the new skill.

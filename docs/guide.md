@@ -35,6 +35,22 @@ codex-async install-skill
 codex-async doctor
 ```
 
+## 更新设置
+
+首次安装按回车选择 **1**。重新安装时沿用已保存的选择。使用旧版的用户可以在原仓库运行 `git pull --ff-only`，然后重新运行安装脚本一次。
+
+| 选项 | 行为 | 随时切换 |
+| --- | --- | --- |
+| 1 · 静默自动更新（推荐） | 每天检查稳定版，任务空闲时安装。 | `codex-async upgrade --mode 1` |
+| 2 · 弹窗手动更新 | 发现新版后，可以立即安装、稍后提醒或跳过这个版本。 | `codex-async upgrade --mode 2` |
+| 3 · 保持当前版本 | 关闭自动检查，按需手动升级。 | `codex-async upgrade --mode 3` |
+
+用 `codex-async doctor` 查看 `update_mode`，用 `codex-async upgrade --check` 查询新版，运行 `codex-async upgrade` 手动升级。检查由本地程序执行。进度卡片服务运行时每天检查一次，关闭期间错过的检查会在下次使用时补上。训练、测试等任务运行时会推迟安装。弹窗需要桌面环境，无图形界面时可使用手动命令。
+
+**AI 代装**时，给 `install.py` 或 `codex-async install-skill` 加上 `--agent`。首次运行返回 `choice_required` 时，助手应调用客户端的选项弹窗，按原顺序展示三项并推荐第 1 项。客户端没有弹窗时，在对话中询问。得到选择后，把 `--update-mode 1`、`--update-mode 2` 或 `--update-mode 3` 加到原命令。无人值守安装可直接传入该选项。
+
+更新来源为 [GitHub 正式版](https://github.com/solost475/codex-async/releases)。维护者推送与软件版本匹配的 `vX.Y.Z` 标签后，CI 测试通过才会构建并发布 wheel。客户端校验 SHA-256 和版本后再安装。`install.py` 安装的副本若在切换后验证失败，会自动恢复旧程序。
+
 ## 后台任务
 
 在任意项目的 Codex 对话里发送下面的请求。如果找不到 `$codex-async`，重启 Codex 加载新技能。

@@ -13,6 +13,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from codex_async import __version__
+from codex_async import updater
 from codex_async.paths import get_db_path
 from codex_async.steps import inspect_plan, wait_for_change
 from codex_async.store import TaskStore
@@ -130,6 +131,14 @@ def request(store: TaskStore, method: str, params: dict) -> dict:
     raise LookupError(method)
 
 
+def _schedule_updates(home: Path, store: TaskStore) -> None:
+    """A live card server renews the daily check without keeping a service running at logout."""
+    updater.schedule(home, store)
+    timer = threading.Timer(updater.DAY, _schedule_updates, args=(home, store))
+    timer.daemon = True
+    timer.start()
+
+
 def serve(store: TaskStore) -> None:
     lock = threading.Lock()
     slots = threading.BoundedSemaphore(16)
@@ -189,4 +198,7 @@ def serve(store: TaskStore) -> None:
 
 
 if __name__ == "__main__":
-    serve(TaskStore(get_db_path(Path(sys.argv[1]))))
+    store = TaskStore(get_db_path(Path(sys.argv[1])))
+    if len(sys.argv) > 2:
+        _schedule_updates(Path(sys.argv[2]), store)
+    serve(store)

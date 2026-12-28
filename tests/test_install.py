@@ -7,8 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from codex_async import integration
+from codex_async import integration, update_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +65,7 @@ class InstallationTests(unittest.TestCase):
 
     def test_clean_install_reaches_an_unrelated_project(self) -> None:
         self.install()
+        self.assertEqual(update_policy.read(self.home)["mode"], "auto")
         self.assertIn(integration.GUIDANCE, self.instructions.read_bytes())
         self.assertIn("wait-for --file", self.skill.read_text(encoding="utf-8"))
         self.assertFalse((self.project / "AGENTS.md").exists())
@@ -80,6 +82,62 @@ class InstallationTests(unittest.TestCase):
         self.install("--uninstall")
         self.assertFalse(self.instructions.exists())
         self.assertFalse(self.skill.exists())
+        self.assertFalse(update_policy.path(self.home).exists())
+
+    def test_agent_install_asks_once_and_respects_the_selection(self) -> None:
+        args = [sys.executable, str(ROOT / "install.py"), "--agent",
+                "--codex-home", str(self.home), "--bin-dir", str(self.bin_dir)]
+        prompt = json.loads(subprocess.check_output(args, cwd=self.project))
+        self.assertEqual(prompt["status"], "choice_required")
+        self.assertEqual(prompt["recommended"], 1)
+        self.assertEqual(len(prompt["options"]), 3)
+        self.assertFalse(self.skill.exists())
+        self.assertFalse(self.bin_dir.exists())
+        self.install("--agent", "--update-mode", "2")
+        self.install("--agent")
+        self.assertEqual(self.skill_command("doctor")["update_mode"], "prompt")
+        self.assertEqual(self.skill_command("upgrade", "--mode", "3")["mode"], "off")
+        self.install()
+        self.assertEqual(update_policy.read(self.home)["mode"], "off")
+        self.install("--update-mode", "1")
+        self.assertEqual(update_policy.read(self.home)["mode"], "auto")
+
+    def test_package_install_can_request_the_same_agent_picker(self) -> None:
+        self.assertEqual(self.skill_command("install-skill", "--agent")["recommended"], 1)
+        self.assertFalse(self.skill.exists())
+        info = self.skill_command("install-skill", "--agent", "--update-mode", "off")
+        self.assertEqual(info["update_mode"], "off")
+
+    def test_upgrade_refreshes_the_live_card_at_the_same_install_path(self) -> None:
+        marker = self.home / "codex-async" / "progress-server.json"
+        marker.parent.mkdir()
+        (self.home / "config.toml").write_text("[mcp_servers.codex_async]\n")
+        script = self.home / "card.py"
+        transport = {
+            "command": sys.executable,
+            "args": ["-I", str(script.resolve()), str(self.home / "codex-async"), str(self.home)],
+            "env": {"CODEX_ASYNC_CARD_VERSION": "0.7.0"},
+        }
+        previous = json.dumps({"transport": transport})
+        marker.write_text(previous)
+        transport["env"]["CODEX_ASYNC_CARD_VERSION"] = "0.9.0"
+        upgraded = json.dumps({"transport": transport})
+        with (
+            mock.patch.object(integration, "resolve_codex_bin", return_value="codex"),
+            mock.patch.object(integration, "get_daemon_socket_path", return_value=self.home),
+            mock.patch.object(integration.app_server, "connect") as connect,
+            mock.patch.object(integration.subprocess, "run", side_effect=[
+                mock.Mock(stdout=text) for text in (previous, "", upgraded, upgraded)
+            ]) as run,
+        ):
+            for _ in range(2):
+                self.assertTrue(integration.configure_card(
+                    self.home, enabled=True, script=script, version="0.9.0"
+                ))
+            self.assertIn("CODEX_ASYNC_CARD_VERSION=0.9.0", run.call_args_list[1].args[0])
+            connect.return_value.__enter__.return_value.call.assert_called_once_with(
+                "config/mcpServer/reload", None
+            )
 
     def test_installed_card_serves_the_inline_resource_in_isolated_mode(self) -> None:
         self.install()

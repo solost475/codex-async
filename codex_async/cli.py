@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import __version__, handoff, integration, pipeline, progress
+from . import __version__, handoff, integration, pipeline, progress, update_policy, updater
 from .paths import (
     format_duration,
     get_codex_home,
@@ -747,11 +747,30 @@ def _cmd_kill_batch(args: argparse.Namespace, store: TaskStore, state_dir: Path)
 
 def _cmd_install_skill(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> int:
     codex_home = get_codex_home(args.codex_home)
+    selected = update_policy.select(codex_home, args)
+    if selected is None:
+        return 0
     dst = integration.install_skill(codex_home, guidance=not args.no_guidance)
+    update_policy.record(codex_home, Path(__file__).parent, state_dir, selected)
     card = integration.configure_card(codex_home, enabled=not args.no_card, state_dir=state_dir)
     path = None if args.no_guidance else str(integration.instructions_path(codex_home))
-    payload = {"ok": True, "installed_to": str(dst), "guidance_path": path, "progress_card": card}
-    _emit(payload, args.json, f"Installed skill at {dst}\nDefault handoff guidance: {path or 'disabled'}")
+    payload = {"ok": True, "installed_to": str(dst), "guidance_path": path, "progress_card": card,
+               "update_mode": selected}
+    _emit(payload, args.json, f"Installed skill at {dst}\nDefault handoff guidance: {path or 'disabled'}\nUpdate mode: {selected}")
+    return 0
+
+
+def _cmd_upgrade(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> int:
+    home = get_codex_home(args.codex_home)
+    if args.mode:
+        with store.transaction():
+            settings = update_policy.read(home)
+            package = Path(settings["package"]) if settings else Path(__file__).parent
+            update_policy.record(home, package, Path(settings.get("state_dir", state_dir)), args.mode)
+        _emit({"mode": args.mode}, args.json, f"Update mode: {args.mode}")
+        return 0
+    result = updater.check(home, store, check_only=args.check)
+    _emit(result, args.json, result["message"])
     return 0
 
 
@@ -794,6 +813,7 @@ def _cmd_doctor(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> 
         "codex_bin": daemon["codex_bin"],
         "codex_version": codex_version,
         "transport": os.environ.get("CODEX_ASYNC_TRANSPORT", "auto"),
+        "update_mode": update_policy.read(codex_home).get("mode", "unconfigured"),
         "codex_thread_id_env": os.environ.get("CODEX_THREAD_ID") or None,
         "daemon_running": daemon["daemon_running"],
         "daemon_socket": daemon["socket_path"],
@@ -816,6 +836,7 @@ def _cmd_doctor(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> 
         f"- codex_bin:       {info['codex_bin'] or 'NOT FOUND'}",
         f"- codex_version:   {info['codex_version'] or '-'}",
         f"- transport:       {info['transport']}",
+        f"- update_mode:     {info['update_mode']}",
         f"- daemon_running:  {info['daemon_running']} (socket={info['daemon_socket']})",
     ]
     if daemon["error"] and not daemon["daemon_running"]:
@@ -996,11 +1017,19 @@ def build_parser() -> argparse.ArgumentParser:
     pd = sub.add_parser("doctor", help="Diagnose codex binary, app-server daemon, skill, and wakeup health")
     pd.add_argument("--json", action="store_true")
 
+    upgrade = sub.add_parser("upgrade", help="Install the latest stable release or set update preferences")
+    option = upgrade.add_mutually_exclusive_group()
+    option.add_argument("--mode", type=update_policy.mode, metavar="1|2|3",
+                        help="1 auto, 2 prompt, 3 off")
+    option.add_argument("--check", action="store_true", help="Check for an update without installing")
+    upgrade.add_argument("--json", action="store_true")
+
     # install-skill
     pis = sub.add_parser("install-skill", help="Install the bundled Codex Skill into $CODEX_HOME/skills/codex-async")
     pis.add_argument("--json", action="store_true")
     pis.add_argument("--no-guidance", action="store_true", help="Install only the skill and remove managed handoff guidance")
     pis.add_argument("--no-card", action="store_true", help="Skip the local MCP progress card")
+    update_policy.add_arguments(pis)
     remove = sub.add_parser("uninstall-skill", help="Remove the installed skill and managed handoff guidance")
     remove.add_argument("--json", action="store_true")
 
@@ -1033,11 +1062,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         "kill": _cmd_kill,
         "kill-batch": _cmd_kill_batch,
         "doctor": _cmd_doctor,
+        "upgrade": _cmd_upgrade,
         "install-skill": _cmd_install_skill,
         "uninstall-skill": _cmd_uninstall_skill,
     }
     try:
-        return dispatch[args.subcommand](args, store, state_dir)
+        result = dispatch[args.subcommand](args, store, state_dir)
+        if args.subcommand not in ("upgrade", "doctor", "install-skill", "uninstall-skill"):
+            updater.schedule(get_codex_home(args.codex_home), store)
+        return result
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

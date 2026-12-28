@@ -12,7 +12,8 @@ import tempfile
 import warnings
 from pathlib import Path
 
-from .paths import build_codex_argv, resolve_codex_bin
+from . import __version__, app_server, update_policy
+from .paths import build_codex_argv, get_daemon_socket_path, resolve_codex_bin
 
 SKILL = Path(__file__).parent / "skill_template" / "SKILL.md"
 START = b"<!-- codex-async:handoff -->"
@@ -135,7 +136,7 @@ def card_registered(home: Path) -> bool:
 
 def configure_card(
     home: Path, *, enabled: bool, script: Path | None = None, python: str = sys.executable,
-    state_dir: Path | None = None,
+    state_dir: Path | None = None, version: str = __version__,
 ) -> bool:
     """Use Codex's config writer and only replace or remove our own registration."""
     marker = home / "codex-async" / "progress-server.json"
@@ -167,13 +168,26 @@ def configure_card(
             marker.unlink(missing_ok=True)
             return False
         entry = script or Path(__file__).with_name("card.py")
-        args = ["-I", str(entry.resolve()), str(state_dir or home / "codex-async")]
-        if current and current["transport"]["command"] == python and current["transport"]["args"] == args:
+        args = ["-I", str(entry.resolve()), str(state_dir or home / "codex-async"), str(home)]
+        # Codex reuses stdio processes with identical launch settings across reloads.
+        # Give a new version a fresh process even when its install path is unchanged.
+        version_key = "CODEX_ASYNC_CARD_VERSION"
+        transport = current["transport"] if current else {}
+        if (
+            transport.get("command") == python and transport.get("args") == args
+            and (transport.get("env") or {}).get(version_key) == version
+        ):
             return True
-        mcp("add", "codex_async", "--", python, *args)
+        mcp("add", "codex_async", "--env", f"{version_key}={version}", "--", python, *args)
         registration = json.loads(mcp("get", "codex_async", "--json"))
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(json.dumps(registration), encoding="utf-8")
+        if get_daemon_socket_path(str(home)).exists():
+            try:
+                with app_server.connect(cli, str(home), timeout=4) as client:
+                    client.call("config/mcpServer/reload", None)
+            except (OSError, app_server.Rejected, ValueError, KeyError):
+                warnings.warn("Reopen Codex to load the new progress card.")
         return True
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         warnings.warn(f"Could not configure the local progress card ({type(exc).__name__}).")
@@ -192,6 +206,7 @@ def install_skill(home: Path, *, guidance: bool = True) -> Path:
 
 
 def uninstall_skill(home: Path) -> None:
+    update_policy.path(home).unlink(missing_ok=True)
     configure_card(home, enabled=False)
     _remove_guidance(home)
     dest = home / "skills" / "codex-async" / "SKILL.md"

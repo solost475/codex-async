@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import handoff as user_wait
-from .paths import get_db_path, is_windows
+from . import updater
+from .paths import get_codex_home, get_db_path, is_windows
 from .proc import (
     CREATE_NEW_PROCESS_GROUP,
     CREATE_NO_WINDOW,
@@ -283,14 +284,14 @@ def run_supervisor(task_id: str, state_dir: Path, prompt_file: Optional[Path] = 
         job_obj.close()
     if finished_task["sync_active"]:
         send_control_request(handoff, {"action": "finished"})
-        if not store.release_unclaimed(task_id):
-            return 0
-    if ready_batch or finished_task["wakeup_status"] == "queued":
+    claimed = finished_task["sync_active"] and not store.release_unclaimed(task_id)
+    if not claimed and (ready_batch or finished_task["wakeup_status"] == "queued"):
         owner = ready_batch or finished_task
         flush_thread_wakeups(
             store, state_dir, thread_id=owner["thread_id"],
             codex_home=owner["codex_home"], codex_bin=owner["codex_bin"],
         )
+    updater.schedule(get_codex_home(task["codex_home"]), store)
     return 0
 
 

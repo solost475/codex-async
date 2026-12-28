@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from codex_async import update_policy
 from codex_async.integration import configure_card, install_skill, instructions_path, uninstall_skill
 from codex_async.paths import get_state_dir
 
@@ -34,7 +35,8 @@ def _default_bin_dir() -> Path:
 
 
 def _install_local(
-    codex_home: Path, bin_dir: Path, python_exe: str, *, guidance: bool = True, card: bool = True,
+    codex_home: Path, bin_dir: Path, python_exe: str, *, update_mode: str,
+    guidance: bool = True, card: bool = True,
 ) -> int:
     app_root = codex_home / "codex-async" / "app"
     pkg_dst = app_root / "codex_async"
@@ -71,14 +73,17 @@ def _install_local(
         launcher_desc = str(sh_path)
 
     skill_dst = install_skill(codex_home, guidance=guidance)
+    state_dir = get_state_dir(codex_home=str(codex_home))
+    update_policy.record(codex_home, pkg_dst, state_dir, update_mode)
     configure_card(
         codex_home, enabled=card, script=pkg_dst / "card.py", python=python_exe,
-        state_dir=get_state_dir(codex_home=str(codex_home)),
+        state_dir=state_dir,
     )
 
     print(f"[codex-async] Installed package -> {pkg_dst}")
     print(f"[codex-async] Installed CLI     -> {launcher_desc}")
     print(f"[codex-async] Installed Skill   -> {skill_dst}")
+    print(f"[codex-async] Update mode       -> {update_mode} (codex-async upgrade --mode 1|2|3)")
 
     if guidance:
         print(f"[codex-async] Default handoff guidance for new sessions -> {instructions_path(codex_home)}")
@@ -136,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--uninstall", action="store_true", help="Uninstall codex-async")
     parser.add_argument("--no-guidance", action="store_true", help="Install the CLI and skill without the user-level handoff preference")
     parser.add_argument("--no-card", action="store_true", help="Skip the local MCP progress card")
+    update_policy.add_arguments(parser)
     parser.add_argument("--purge", action="store_true", help="With --uninstall, also delete task history & logs")
     parser.add_argument("--wsl", action="store_true", help="On Windows, also run installer inside default WSL distro")
     parser.add_argument("--wsl-distro", default=None, help="Specific WSL distro name for --wsl")
@@ -148,12 +154,14 @@ def main(argv: list[str] | None = None) -> int:
     codex_home = _get_codex_home(args.codex_home)
     bin_dir = Path(args.bin_dir).expanduser().resolve() if args.bin_dir else _default_bin_dir()
 
-    rc = (
-        _uninstall_local(codex_home, bin_dir, purge=args.purge)
-        if args.uninstall
-        else _install_local(codex_home, bin_dir, python_exe=args.python,
+    if args.uninstall:
+        rc = _uninstall_local(codex_home, bin_dir, purge=args.purge)
+    else:
+        selected = update_policy.select(codex_home, args)
+        if selected is None:
+            return 0
+        rc = _install_local(codex_home, bin_dir, python_exe=args.python, update_mode=selected,
                             guidance=not args.no_guidance, card=not args.no_card)
-    )
 
     if args.wsl and _is_windows():
         import shlex
@@ -165,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
         inner = ["python3", wsl_script]
         if args.uninstall:
             inner.append("--uninstall")
+        else:
+            inner.extend(["--update-mode", selected])
         if args.purge:
             inner.append("--purge")
         if args.no_guidance:

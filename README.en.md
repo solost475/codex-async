@@ -16,7 +16,9 @@ Requires Git, Python 3.10+, and a signed-in Codex CLI. **The easiest way to inst
 
 ```text
 Please install https://github.com/Solost475/codex-async
-Clone the repo, run install.py, then check the setup with codex-async doctor.
+Clone the repo and run python3 install.py --agent (python on Windows).
+If prompted, show me the update choices in a picker. Recommend option 1.
+Rerun with --update-mode 1, 2, or 3 as selected, then run codex-async doctor.
 ```
 
 <details>
@@ -42,7 +44,7 @@ python3 install.py
 
 </details>
 
-Install once for all your projects. The default setup includes the CLI, Codex skill, progress card, and user-level instructions. [Installation options](docs/guide.en.md#installation-options)
+Install once for all your projects. By default, codex-async checks daily for stable releases and updates silently when idle. You can also choose a confirmation dialog or turn off automatic checks. [Update settings](docs/guide.en.md#update-settings)
 
 ## Quick start
 

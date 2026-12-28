@@ -334,7 +334,7 @@
     follow();
   });
   request("ui/initialize", {
-    appInfo: {name: "codex-async", version: "0.8.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
+    appInfo: {name: "codex-async", version: "0.9.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
   }).then(() => {
     send("ui/notifications/initialized", {});
     new ResizeObserver(() => send("ui/notifications/size-changed", {
