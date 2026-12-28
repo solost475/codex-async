@@ -70,7 +70,9 @@ Codex normally supplies `CODEX_THREAD_ID` to its shell. From an external termina
 
 Codex calls `show_progress` once when it creates a plan. Clients with [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) display one checklist in the original conversation. Background jobs update that card in place, with a local elapsed timer. Each verified step gets a ✅ and the next step starts automatically. Codex asks when it needs your input and summarizes once at the end.
 
-The card shows 🔄 running, 🔍 ready for review, ⏸️ action needed, ❌ failed and ⚠️ lost supervision. Failures include the exit code when available. If the supervisor has stopped and the child is still alive, check the original job before retrying. On disconnection the card marks its state as stale and offers a reconnect button.
+**Total time** starts when the plan is created and includes time spent waiting for input and verification. Overlapping jobs count only once. Each row times its own step and keeps the final duration visible. A dash means the step is pending or its start time is unknown.
+
+The card highlights work in progress, pending reviews and steps that need your input. Failures include the exit code when available. If the supervisor has stopped and the child is still alive, check the original job before retrying. On disconnection the card freezes its clocks and offers a reconnect button.
 
 In the original conversation, `codex-async steps` shows the current plan. To follow it from another terminal, replace `THREAD_ID` with the original conversation ID. Press Ctrl+C to close the view while the job keeps running.
 

@@ -97,6 +97,8 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(wait["_meta"]["ui"]["visibility"], ["app"])
         uri = show["_meta"]["ui"]["resourceUri"]
         resource = call("resources/read", {"uri": uri})["contents"][0]
+        legacy = "ui://codex-async/checklist-v1.html"
+        self.assertEqual(call("resources/read", {"uri": legacy})["contents"][0]["uri"], legacy)
         self.assertEqual(resource["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/notifications/tool-result", resource["text"])
         self.assertIn("await_progress", resource["text"])

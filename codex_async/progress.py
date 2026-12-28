@@ -9,10 +9,12 @@ import sqlite3
 import tempfile
 import time
 import warnings
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .handoff import NAMES as WAIT_NAMES
+from .paths import format_duration
 from .proc import is_pid_alive
 
 if TYPE_CHECKING:
@@ -77,6 +79,38 @@ def snapshot(conn: sqlite3.Connection, plan_id: str, thread_id: str, steps: list
     return result.lastrowid
 
 
+def _timed_steps(snapshots: list[dict]) -> list[dict]:
+    """Replay persisted transitions, including plans created before the card had timers."""
+    previous = []
+    for revision in snapshots:
+        at = revision["created_at"]
+        steps = revision["steps"]
+        # A reordered plan keeps its timings. Repeated titles match in occurrence order.
+        by_title = defaultdict(deque)
+        for old in previous:
+            by_title[old["title"]].append(old)
+        titles = {step["title"] for step in steps}
+        timed = []
+        for index, step in enumerate(steps):
+            matches = by_title[step["title"]]
+            old = matches.popleft() if matches else {}
+            if not old and len(previous) == len(steps) and previous[index]["title"] not in titles:
+                # Agents often add the verified outcome to a step's title as they check it off.
+                old = previous[index]
+            start = old.get("started_at")
+            end = None
+            if step["status"] == "pending":
+                start = None
+            elif step["status"] in ("in_progress", "waiting_for_user"):
+                if start is None:
+                    start = at
+            elif start is not None:
+                end = old["finished_at"] if old["finished_at"] is not None else at
+            timed.append(dict(step, started_at=start, finished_at=end))
+        previous = timed
+    return previous
+
+
 def jobs(conn: sqlite3.Connection, plan_id: str) -> list[dict[str, Any]]:
     # Keep command text, prompts and logs out of plan history. A batch binds once,
     # before any child can finish, and all its children inherit the same revision.
@@ -112,6 +146,8 @@ def stage_lines(steps: list[dict], limit: int | None = None) -> list[str]:
         label = step["title"]
         if limit and len(label) > 80:
             label = label[:77] + "..."
+        if step.get("finished_at") is not None:
+            label += " · " + format_duration(step["finished_at"] - step["started_at"])
         lines.append(f"- {MARKERS[step['status']]} {label}")
         if step.get("ask"):
             lines.append(f"  {step['ask']}")
@@ -154,9 +190,23 @@ def _state(steps: list[dict], active: list[dict], recent: list[dict]) -> str:
     return "ready_for_review"
 
 
-def overview(db_path: Path, row: sqlite3.Row, tasks: list[dict]) -> dict[str, Any]:
+def overview(
+    conn: sqlite3.Connection, db_path: Path, row: sqlite3.Row, *, history: bool = False
+) -> dict[str, Any]:
     """Share one view between the checklist, CLI and card. Exit alone never accepts a step."""
-    steps = json.loads(row["steps_json"])
+    tasks = jobs(conn, row["plan_id"])
+    snapshots = [
+        {
+            "revision": item["revision"],
+            "created_at": item["created_at"],
+            "steps": json.loads(item["steps_json"]),
+        }
+        for item in conn.execute(
+            "SELECT * FROM plan_snapshots WHERE plan_id=? ORDER BY revision", (row["plan_id"],)
+        )
+    ]
+    steps = _timed_steps(snapshots)
+    superseded = current(conn, row["thread_id"])["plan_id"] != row["plan_id"]
     active = [t for t in tasks if t["status"] in ("starting", "running")]
     recent = [
         t
@@ -182,7 +232,25 @@ def overview(db_path: Path, row: sqlite3.Row, tasks: list[dict]) -> dict[str, An
         ),
         None,
     )
-    return {
+    updated_at = max(
+        [row["created_at"]]
+        + [t["finished_at"] or t["started_at"] or t["created_at"] for t in recent]
+    )
+    # Keep wall-clock anchors stable between events. Computing elapsed seconds here
+    # would change the card version every second and defeat the blocking subscription.
+    finished_at = None
+    if state == "fully_idle":
+        # Revising a label after the summary must not extend a completed plan.
+        for revision in reversed(snapshots):
+            if any(s["status"] != "done" for s in revision["steps"]):
+                break
+            finished_at = revision["created_at"]
+    elif state == "blocked" or (superseded and not active):
+        finished_at = updated_at
+        for step in steps:
+            if step["started_at"] is not None and step["finished_at"] is None:
+                step["finished_at"] = finished_at
+    result = {
         "plan_id": row["plan_id"],
         "report_path": str(report_path(db_path, row["plan_id"])),
         "current_report_path": str(current_path(db_path, row["thread_id"])),
@@ -192,12 +260,12 @@ def overview(db_path: Path, row: sqlite3.Row, tasks: list[dict]) -> dict[str, An
         "completed": sum(s["status"] == "done" for s in steps),
         "total": len(steps),
         "steps": steps,
+        "superseded": superseded,
+        "plan_started_at": snapshots[0]["created_at"],
+        "plan_finished_at": finished_at,
         "active_tasks": [t["task_id"] for t in active],
         "started_at": min((t["started_at"] or t["created_at"] for t in active), default=None),
-        "updated_at": max(
-            [row["created_at"]]
-            + [t["finished_at"] or t["started_at"] or t["created_at"] for t in recent]
-        ),
+        "updated_at": updated_at,
         "failed_attempts": len(problems),
         "last_error_exit": problems[-1]["exit_code"] if problems else None,
         "delivery_issue": delivery,
@@ -205,6 +273,10 @@ def overview(db_path: Path, row: sqlite3.Row, tasks: list[dict]) -> dict[str, An
             t["wakeup_status"] == "queued" and not t["sync_active"] for t in recent
         ),
     }
+    if history:
+        result["snapshots"] = snapshots
+        result["tasks"] = tasks
+    return result
 
 
 def report_lines(plan: dict, limit: int | None = None) -> list[str]:
@@ -220,6 +292,10 @@ def report_lines(plan: dict, limit: int | None = None) -> list[str]:
         details.append(f"wakeup={plan['delivery_issue']}")
     elif plan["delivery_pending"]:
         details.append("wakeup=pending")
+    if plan["plan_finished_at"] is not None:
+        details.append(
+            "total=" + format_duration(plan["plan_finished_at"] - plan["plan_started_at"])
+        )
     details.append(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(plan["updated_at"])))
     steps = plan["steps"]
     if health in MARKERS and health != "in_progress":
@@ -255,11 +331,11 @@ def refresh_report(store: TaskStore, plan_id: str) -> None:
             "SELECT * FROM plan_snapshots WHERE plan_id=? ORDER BY revision DESC LIMIT 1",
             (plan_id,),
         ).fetchone()
-        plan = overview(store.db_path, row, jobs(conn, plan_id))
+        plan = overview(conn, store.db_path, row)
         lines = report_lines(plan)
         content = "## " + lines[0] + "\n\n" + lines[1] + "\n\n" + "\n".join(lines[2:]) + "\n"
         paths = [plan["report_path"]]
-        if current(conn, row["thread_id"])["plan_id"] == plan_id:
+        if not plan["superseded"]:
             paths.append(plan["current_report_path"])
         for path in paths:
             try:

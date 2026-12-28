@@ -6,9 +6,9 @@
 
 Your machine waits for tests, builds, or training runs to finish, saving the tokens Codex would spend polling. Codex verifies each step, asks only when it needs your input, and gives one final summary.
 
-![Testing and packaging demo. One checklist advances from 1/4 to 4/4. After all 24 tests pass, Codex reports the package location in the original conversation.](docs/images/progress.en.gif)
+![Testing and packaging demo. The checklist advances from 1/4 to 4/4 and keeps each step’s duration visible. After 47 tests pass, Codex reports the package location in the original conversation.](docs/images/progress.en.gif)
 
-Codex Desktop clients with inline cards update the same checklist in place. You can also [follow progress in your terminal](docs/guide.en.md#track-progress).
+Codex Desktop clients with inline cards show total elapsed time and each step’s duration in one live checklist. You can also [follow progress in your terminal](docs/guide.en.md#track-progress).
 
 ## Installation
 

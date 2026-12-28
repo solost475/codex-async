@@ -6,54 +6,148 @@
 <style>
   :root {
     color-scheme: light dark;
-    --text: #202329;
-    --sub: #636970;
-    --rule: #e6e8eb;
-    --good: #168248;
-    --blue: #2062c7;
-    --red: #bd342e;
-    --amber: #966005;
-    font: 14px/1.5 Inter, system-ui, sans-serif;
-    color: var(--text);
+    --ink: #1d1d1f;
+    --secondary: #65656d;
+    --separator: #e6e6eb;
+    --outline: #b6b6bf;
+    --blue: #0065d4;
+    --green: #148144;
+    --check: #26ad5b;
+    --red: #c5332a;
+    --amber: #975600;
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, Inter, system-ui, sans-serif;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --text: #eceef2;
-      --sub: #adb2bb;
-      --rule: #3c4149;
-      --good: #62cb8c;
-      --blue: #85b6ff;
-      --red: #ff8b86;
-      --amber: #eeb95b;
+      --ink: #f5f5f7;
+      --secondary: #b1b1b9;
+      --separator: #3d3d43;
+      --outline: #71717b;
+      --blue: #69afff;
+      --green: #58d780;
+      --check: #218d4a;
+      --red: #ff827a;
+      --amber: #ffbd54;
     }
   }
   body { margin: 0; }
-  main { padding: 15px 18px; --tone: var(--blue); }
-  header, li { display: flex; align-items: baseline; gap: 10px; }
-  header { flex-wrap: wrap; font-weight: 600; }
-  #status { color: var(--tone); }
-  #clock, #count { font-variant-numeric: tabular-nums; }
-  #clock { font-size: 13px; color: var(--sub); font-weight: 400; }
-  #count { margin-inline-start: auto; }
-  #track { height: 4px; margin: 10px 0 13px; border-radius: 3px; background: var(--rule); }
-  #fill { background: var(--good); height: 100%; border-radius: inherit; width: 0; }
-  ol { display: grid; gap: 7px; padding: 0; margin: 0; }
-  li { color: var(--sub); }
-  li span { width: 18px; text-align: center; flex: none; }
-  li div { overflow-wrap: anywhere; white-space: pre-line; }
-  li.current { color: var(--text); font-weight: 550; }
-  li.error { color: var(--red); }
-  #note { color: var(--amber); margin-top: 10px; font-size: 13px; }
+  main { --tone: var(--blue); padding: 18px 20px 12px; }
+  header, .summary, .elapsed { display: flex; align-items: baseline; gap: 9px; }
+  header { justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
+  .summary { flex-wrap: wrap; row-gap: 2px; }
+  #status, #clock { font-size: 1.27rem; font-weight: 620; letter-spacing: -.025em; }
+  #count, #total-label, time { color: var(--secondary); font-size: .9rem; }
+  #count, time { white-space: nowrap; }
+  #clock { color: var(--ink); }
+  #track {
+    height: 5px;
+    margin: 12px 0 10px;
+    background: var(--separator);
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  #fill { height: 100%; width: 0; border-radius: inherit; background: var(--tone); }
+  ol { padding: 0; margin: 0 -9px; list-style: none; }
+  li {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 9px;
+    border-radius: 10px;
+  }
+  .title { overflow-wrap: anywhere; }
+  .question { display: block; font-weight: 400; margin-top: 3px; }
+  .pending { color: var(--secondary); }
+  .pending time { color: var(--outline); }
+  .current {
+    font-weight: 550;
+    background: color-mix(in srgb, var(--tone) 8%, transparent);
+  }
+  .current time { color: var(--tone); font-weight: 600; }
+  .icon {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    color: var(--tone);
+  }
+  .done .icon { background: var(--check); }
+  .done .icon::before {
+    content: "";
+    width: 4px;
+    height: 8px;
+    margin-top: -2px;
+    border: solid white;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .pending .icon { border: 1.5px solid var(--outline); }
+  .running .icon {
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    transform: rotate(-45deg);
+  }
+  .running .icon::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .waiting .icon, .review .icon, .cancelled .icon, .warning .icon { border: 1.5px solid; }
+  .waiting .icon::before { content: ""; width: 3px; height: 7px; border-inline: 2px solid; }
+  .review .icon::before {
+    content: "";
+    height: 5px;
+    width: 3px;
+    border-left: 1.5px solid;
+    border-bottom: 1.5px solid;
+    transform: translate(1px, -1px);
+  }
+  .cancelled .icon::before { content: ""; width: 6px; height: 6px; background: currentColor; }
+  .warning .icon::before { content: "!"; font: 700 12px/1 system-ui; }
+  #note { margin: 8px 0 4px; font-size: .9rem; color: var(--amber); }
   #note:empty { display: none; }
-  button { margin-top: 8px; border-radius: 8px; padding: 5px 12px; background: none;
-           color: inherit; border: 1px solid var(--rule); cursor: pointer; font: inherit; }
+  button {
+    margin: 6px 0;
+    border: 0;
+    border-radius: 10px;
+    padding: 9px 16px;
+    background: color-mix(in srgb, var(--blue) 10%, transparent);
+    color: var(--blue);
+    cursor: pointer;
+    font: inherit;
+    font-weight: 550;
+  }
+  button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    #fill { transition: width .32s ease-out, background-color .2s; }
+    .running .icon { animation: turn 1.3s linear infinite; }
+    @keyframes turn { to { transform: rotate(315deg); } }
+  }
+  @media (max-width: 430px) {
+    main { padding: 14px 14px 8px; }
+    .summary, .elapsed { flex-direction: column; gap: 1px; }
+    .elapsed { flex-direction: column-reverse; align-items: flex-end; }
+    li { gap: 8px; }
+    #status, #clock { font-size: 1.13rem; }
+  }
 </style>
 <main>
-  <header><span id="status" role="status">…</span><span id="clock"></span><span id="count"></span></header>
-  <div id="track"><div id="fill"></div></div>
-  <ol></ol>
+  <header>
+    <div class="summary">
+      <span id="status" role="status">…</span>
+      <span id="count"></span>
+    </div>
+    <div class="elapsed">
+      <span id="total-label">Total time</span>
+      <time id="clock">—</time>
+    </div>
+  </header>
+  <div id="track" role="progressbar" aria-valuemin="0"><div id="fill"></div></div>
+  <ol role="list"></ol>
   <div id="note" role="status"></div>
-  <button hidden type="button">Refresh</button>
+  <button hidden type="button">Reconnect</button>
 </main>
 <script>
   const el = selector => document.querySelector(selector);
@@ -62,6 +156,7 @@
   const waiting = new Map();
   let sequence = 0;
   let view, timer, busy = false;
+  let liveClocks = [];
   let zh = navigator.language.startsWith("zh");
   const label = (cn, en) => zh ? cn : en;
 
@@ -86,49 +181,93 @@
       send(method, params, id);
     });
   }
-  function clock() {
-    const live = view.started_at && view.health === "running";
-    if (!live) {
-      el("#clock").textContent = new Date(view.updated_at * 1000).toLocaleTimeString();
-      return;
+
+  function duration(start, finish, now, total = false) {
+    if (start == null) return "—";
+    const seconds = Math.max(0, (finish ?? now) - start);
+    if (finish != null && seconds < 1) {
+      const amount = seconds < 0.1 ? "<0.1" : String(Number(seconds.toFixed(1)));
+      return amount + label(" 秒", "s");
     }
-    const s = Math.max(0, Math.floor(Date.now() / 1000 - view.started_at));
-    const parts = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60];
-    el("#clock").textContent = parts.map(v => String(v).padStart(2, "0")).join(":");
+    const parts = [Math.floor(seconds / 60) % 60, Math.floor(seconds) % 60];
+    if (total || seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+    return parts.map(value => String(value).padStart(2, "0")).join(":");
   }
+
+  // Advance only the visible clocks locally. A tool call is never needed for a tick.
+  function tick() {
+    const now = Date.now() / 1000;
+    el("#clock").textContent = duration(view.plan_started_at, view.plan_finished_at, now, true);
+    for (const {clock, step} of liveClocks) {
+      clock.textContent = duration(step.started_at, null, now);
+    }
+  }
+
+  function syncClock() {
+    clearInterval(timer);
+    if (!view || document.hidden || !button.hidden) return;
+    tick();
+    if (view.plan_started_at != null && view.plan_finished_at == null) {
+      timer = setInterval(tick, 1000);
+    }
+  }
+
+  function stepRow(step, state) {
+    const item = document.createElement("li");
+    const icon = document.createElement("span");
+    const title = document.createElement("div");
+    const clock = document.createElement("time");
+    const settled = step.status === "done" || step.status === "pending";
+    item.className = settled ? step.status : "current " + state.icon;
+    icon.className = "icon";
+    icon.setAttribute("role", "img");
+    const names = {done: label("已完成", "Completed"), pending: label("待开始", "Pending")};
+    icon.setAttribute("aria-label", names[step.status] || state.title);
+    title.className = "title";
+    title.textContent = step.title;
+    if (step.ask) {
+      const question = document.createElement("span");
+      question.className = "question";
+      question.textContent = step.ask;
+      title.append(question);
+    }
+    if (step.started_at != null && step.finished_at == null) {
+      liveClocks.push({clock, step});
+    } else {
+      clock.textContent = duration(step.started_at, step.finished_at);
+    }
+    item.append(icon, title, clock);
+    return item;
+  }
+
   function render(data) {
     view = data;
     zh = data.steps.some(step => /[\u3400-\u9fff]/.test(step.title)) || navigator.language.startsWith("zh");
     document.documentElement.lang = zh ? "zh-CN" : "en";
     const states = {
-      in_progress: [label("处理中", "In progress"), "🔄", "blue"],
-      starting: [label("启动中", "Starting"), "🔄", "blue"],
-      running: [label("运行中", "Running"), "🔄", "blue"],
-      waiting_for_login: [label("等待登录", "Sign-in needed"), "⏸️", "amber"],
-      waiting_for_user: [label("等待你操作", "Action needed"), "⏸️", "amber"],
-      ready_for_review: [label("等待验收", "Ready for review"), "🔍", "blue"],
-      supervisor_lost: [label("监督进程失联", "Supervisor disconnected"), "⚠️", "amber"],
-      orphaned: [label("意外停止", "Stopped unexpectedly"), "⚠️", "red"],
-      failed: [label("执行失败", "Failed"), "❌", "red"],
-      killed: [label("已取消", "Cancelled"), "⏹️", "sub"],
-      fully_idle: [label("全部完成", "Complete"), "✅", "good"]
+      in_progress: [label("处理中", "In progress"), "running", "blue"],
+      starting: [label("启动中", "Starting"), "running", "blue"],
+      running: [label("运行中", "Running"), "running", "blue"],
+      waiting_for_login: [label("等待登录", "Sign-in needed"), "waiting", "amber"],
+      waiting_for_user: [label("等待你操作", "Action needed"), "waiting", "amber"],
+      ready_for_review: [label("等待验收", "Ready for review"), "review", "blue"],
+      supervisor_lost: [label("监督进程失联", "Supervisor disconnected"), "warning", "amber"],
+      orphaned: [label("意外停止", "Stopped unexpectedly"), "warning", "red"],
+      failed: [label("执行失败", "Failed"), "warning", "red"],
+      killed: [label("已取消", "Cancelled"), "cancelled", "secondary"],
+      fully_idle: [label("全部完成", "Complete"), "done", "green"]
     };
-    const [title, icon, tone] = states[data.health] || [data.health, "⚠️", "amber"];
+    const [title, icon, tone] = states[data.health] || [data.health, "warning", "amber"];
     main.style.setProperty("--tone", "var(--" + tone + ")");
     el("#status").textContent = title + (data.active > 1 ? " × " + data.active : "");
+    el("#total-label").textContent = label("总用时", "Total time");
     el("#count").textContent = data.completed + " / " + data.total;
+    el("#track").setAttribute("aria-label", label("已完成步骤", "Completed steps"));
+    el("#track").setAttribute("aria-valuemax", data.total);
+    el("#track").setAttribute("aria-valuenow", data.completed);
     el("#fill").style.width = 100 * data.completed / data.total + "%";
-    const icons = {done: "✅", pending: "⏳", cancelled: "⏹️", failed: icon, waiting_for_user: "⏸️"};
-    el("ol").replaceChildren(...data.steps.map(step => {
-      const item = document.createElement("li");
-      const marker = document.createElement("span");
-      const text = document.createElement("div");
-      marker.textContent = icons[step.status] || icon;
-      text.textContent = step.title + (step.ask ? "\n" + step.ask : "");
-      if (!["done", "pending"].includes(step.status)) item.className = tone === "red" ? "error" : "current";
-      item.append(marker, text);
-      return item;
-    }));
+    liveClocks = [];
+    el("ol").replaceChildren(...data.steps.map(step => stepRow(step, {title, icon})));
     const notes = [];
     if (data.failed_attempts && data.health !== "killed") {
       notes.push(label("失败或取消 " + data.failed_attempts + " 次", "Unsuccessful attempts " + data.failed_attempts));
@@ -141,20 +280,21 @@
     if (data.superseded) notes.push(label("历史计划", "Earlier plan"));
     el("#note").textContent = notes.join(" · ");
     button.hidden = true;
-    clearInterval(timer);
-    clock();
-    if (data.health === "running") timer = setInterval(clock, 1000);
+    syncClock();
   }
 
   function disconnected() {
     clearInterval(timer);
     main.style.setProperty("--tone", "var(--amber)");
     el("#status").textContent = label("连接中断，状态待确认", "Disconnected · last known state");
-    document.querySelectorAll("li.current span").forEach(marker => { marker.textContent = "⚠️"; });
-    el("#clock").textContent = "";
+    document.querySelectorAll("li.current").forEach(item => {
+      item.className = "current warning";
+      item.querySelector(".icon").setAttribute("aria-label", label("状态待确认", "Last known state"));
+    });
     button.textContent = label("重新连接", "Reconnect");
     button.hidden = !view;
   }
+
   async function follow() {
     if (busy || !view || document.hidden) return;
     busy = true;
@@ -189,9 +329,12 @@
     }
   });
   button.addEventListener("click", follow);
-  document.addEventListener("visibilitychange", follow);
+  document.addEventListener("visibilitychange", () => {
+    syncClock();
+    follow();
+  });
   request("ui/initialize", {
-    appInfo: {name: "codex-async", version: "0.7.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
+    appInfo: {name: "codex-async", version: "0.8.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
   }).then(() => {
     send("ui/notifications/initialized", {});
     new ResizeObserver(() => send("ui/notifications/size-changed", {

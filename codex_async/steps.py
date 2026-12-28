@@ -137,24 +137,10 @@ def read_plan(
         if not current or (thread_id and current["thread_id"] != thread_id):
             return None
         plan_id = current["plan_id"]
-        newest = progress.current(conn, current["thread_id"])
-        jobs = progress.jobs(conn, plan_id)
-        result = progress.overview(store.db_path, current, jobs)
-        result["superseded"] = newest["plan_id"] != plan_id
+        result = progress.overview(conn, store.db_path, current, history=history)
         if job_id and not progress.managed(conn, plan_id):
             result["submitted_revision"] = link["revision"]
         if history:
-            result["snapshots"] = [
-                {
-                    "revision": row["revision"],
-                    "steps": json.loads(row["steps_json"]),
-                    "created_at": row["created_at"],
-                }
-                for row in conn.execute(
-                    "SELECT * FROM plan_snapshots WHERE plan_id=? ORDER BY revision", (plan_id,)
-                )
-            ]
-            result["tasks"] = jobs
             result["events"] = [
                 dict(row)
                 for row in conn.execute(
@@ -245,8 +231,8 @@ def checklist(steps: list[dict[str, str]], *, limit: int | None = None) -> str:
 
 def render_plan(plan: dict[str, Any], *, limit: int | None = None) -> str:
     elapsed = ""
-    if plan["started_at"]:
-        elapsed = " | " + format_duration(time.time() - plan["started_at"])
+    if plan["plan_finished_at"] is None:
+        elapsed = " | " + format_duration(time.time() - plan["plan_started_at"])
     lines = [
         f"{plan['plan_id']} r{plan['revision']} | {plan['state']}{elapsed}",
         *progress.report_lines(plan, limit=limit),

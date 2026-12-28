@@ -13,7 +13,7 @@ from unittest import mock
 
 from codex_async import app_server, card
 from codex_async.paths import get_db_path
-from codex_async.steps import inspect_plan, read_plan, update_steps, update_with_report, wait_for_change
+from codex_async.steps import advance, inspect_plan, read_plan, update_steps, update_with_report, wait_for_change
 from codex_async.store import TaskStore
 from codex_async.wakeup import _deliver, flush_thread_wakeups, format_result
 
@@ -151,6 +151,71 @@ class PlanRuntimeTests(unittest.TestCase):
         self.assertIn("wakeup=failed", Path(read_plan(self.store, plan_id=self.plan_id)["report_path"]).read_text(encoding="utf-8"))
         with self.assertRaises(ValueError):
             card.tool_result(self.store, {"name": "show_progress", "arguments": {"plan_id": ""}})
+
+    def test_clocks_survive_exits_retries_review_and_reopening_the_card(self) -> None:
+        def view():
+            return card.frame(read_plan(TaskStore(self.store.db_path), plan_id=self.plan_id))
+
+        initial = view()
+        start = initial["plan_started_at"]
+        self.assertEqual(initial["steps"][0]["started_at"], start)
+        self.assertIsNone(initial["steps"][1]["started_at"])
+        with mock.patch("time.time", return_value=start + 5) as now:
+            self.task("first")
+            now.return_value = start + 10
+            self.store.record_task_finish("first", exit_code=1)
+            failed = view()
+            self.assertEqual(failed["plan_finished_at"], start + 10)
+            self.assertEqual(failed["steps"][0]["finished_at"], start + 10)
+            now.return_value = start + 12
+            self.task("retry")
+            self.assertIsNone(view()["plan_finished_at"])
+            self.store.record_task_finish("retry", exit_code=0)
+            review = view()
+            self.assertEqual(review["health"], "ready_for_review")
+            self.assertEqual(review["steps"][0]["started_at"], start)
+            now.return_value = start + 20
+            self.assertEqual(view()["version"], review["version"])
+            advance(self.store, "owner", read_plan(self.store, thread_id="owner")["revision"])
+            second = view()
+            self.assertEqual(second["plan_started_at"], start)
+            self.assertEqual(second["steps"][0]["finished_at"], start + 20)
+            self.assertEqual(second["steps"][1]["started_at"], start + 20)
+            now.return_value = start + 45
+            advance(self.store, "owner", read_plan(self.store, thread_id="owner")["revision"])
+            final = view()
+            self.assertEqual(final["plan_finished_at"], start + 45)
+            self.assertEqual(final["steps"][0], second["steps"][0])
+            self.assertEqual(final["steps"][1]["finished_at"], start + 45)
+            now.return_value = start + 86400
+            self.assertEqual(view(), final)
+            revised = [dict(s, status="done") for s in self.plan]
+            revised[0]["title"] = "Checked 20 files"
+            update_steps(self.store, "owner", revised, new=False, after=None)
+            self.assertEqual(view()["plan_finished_at"], start + 45)
+            self.assertEqual(view()["steps"][0]["finished_at"], start + 20)
+
+    def test_reordered_and_repeated_steps_keep_their_own_times(self) -> None:
+        with mock.patch("time.time", return_value=100) as now:
+            steps = [
+                {"title": "Import", "status": "done"},
+                {"title": "Run", "status": "in_progress"},
+                {"title": "Run", "status": "pending"},
+            ]
+            key = update_steps(self.store, "owner", steps, new=True, after=None)
+            now.return_value = 115
+            steps[1]["status"] = "done"
+            steps[2]["status"] = "in_progress"
+            update_steps(self.store, "owner", steps, new=False, after=None)
+            now.return_value = 145
+            update_steps(self.store, "owner", steps[1:] + steps[:1], new=False, after=None)
+        plan = read_plan(self.store, plan_id=key, history=True)
+        self.assertEqual(
+            [(s["started_at"], s["finished_at"]) for s in plan["steps"]],
+            [(100, 115), (115, None), (None, None)],
+        )
+        self.assertNotIn("started_at", plan["snapshots"][0]["steps"][0])
+        self.assertEqual(plan["plan_started_at"], 100)
 
     def test_abandoned_handoff_and_failed_delivery_recover_once(self) -> None:
         self.task("abandoned", sync_active=True)

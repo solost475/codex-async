@@ -17,7 +17,8 @@ from codex_async.paths import get_db_path
 from codex_async.steps import inspect_plan, wait_for_change
 from codex_async.store import TaskStore
 
-URI = "ui://codex-async/checklist-v1.html"
+URI = "ui://codex-async/checklist-v2.html"
+LEGACY_URI = "ui://codex-async/checklist-v1.html"
 RESOURCE = {"uri": URI, "name": "Task progress", "mimeType": "text/html;profile=mcp-app"}
 PLAN = {"type": "string", "minLength": 1, "maxLength": 128}
 TOOLS = [
@@ -64,6 +65,8 @@ def frame(plan: dict) -> dict:
             "steps",
             "completed",
             "total",
+            "plan_started_at",
+            "plan_finished_at",
             "started_at",
             "updated_at",
             "failed_attempts",
@@ -110,9 +113,18 @@ def request(store: TaskStore, method: str, params: dict) -> dict:
         return {"resources": [RESOURCE]}
     if method == "resources/templates/list":
         return {"resourceTemplates": []}
-    if method == "resources/read" and params.get("uri") == URI:
+    if method == "resources/read" and params.get("uri") in (URI, LEGACY_URI):
         html = Path(__file__).with_name("progress.html").read_text(encoding="utf-8")
-        return {"contents": [{**RESOURCE, "text": html, "_meta": {"ui": {"prefersBorder": True}}}]}
+        return {
+            "contents": [
+                {
+                    **RESOURCE,
+                    "uri": params["uri"],
+                    "text": html,
+                    "_meta": {"ui": {"prefersBorder": True}},
+                }
+            ]
+        }
     if method == "tools/call":
         return tool_result(store, params)
     raise LookupError(method)

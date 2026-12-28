@@ -735,6 +735,13 @@ class CodexAsyncTestCase(unittest.TestCase):
         self.assertEqual([sum(s["status"] == "done" for s in r["steps"]) for r in plan["snapshots"]],
                          list(range(7)))
         self.assertEqual(plan["snapshots"][2]["steps"][2]["status"], "in_progress")
+        times = [s["created_at"] for s in plan["snapshots"]]
+        self.assertEqual(plan["plan_started_at"], times[0])
+        self.assertEqual(plan["plan_finished_at"], times[-1])
+        self.assertEqual(
+            [(s["started_at"], s["finished_at"]) for s in plan["steps"]],
+            list(zip(times, times[1:])),
+        )
         report = Path(job["plan"]["report_path"]).read_text(encoding="utf-8")
         self.assertIn("6/6 steps", report)
         self.assertEqual(report.count("✅"), 6)
@@ -763,6 +770,8 @@ class CodexAsyncTestCase(unittest.TestCase):
         final = json.loads(self.run_cli("steps", "--history", "--json", check=True).stdout)
         self.assertEqual([e["event_type"] for e in final["events"]], ["task_input", "task_exit"])
         self.assertEqual(final["completed"], 3)
+        self.assertEqual(final["steps"][1]["started_at"], waiting["steps"][1]["started_at"])
+        self.assertEqual(final["steps"][1]["finished_at"], final["steps"][2]["started_at"])
         self.assertTrue((self.tmp_dir / "exported").exists())
 
     def test_pipeline_rejected_check_stops_before_next_command(self) -> None:
@@ -777,6 +786,8 @@ class CodexAsyncTestCase(unittest.TestCase):
         plan = json.loads(self.run_cli("steps", "--json", check=True).stdout)
         self.assertEqual([s["status"] for s in plan["steps"]], ["done", "failed", "pending"])
         self.assertEqual(plan["state"], "blocked")
+        self.assertEqual(plan["plan_finished_at"], plan["steps"][1]["finished_at"])
+        self.assertIsNone(plan["steps"][2]["started_at"])
         self.assertFalse((self.tmp_dir / "publish").exists())
         self.assertEqual(len(self.wait_for_wakeups(1)), 1)
 
