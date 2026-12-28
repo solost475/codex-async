@@ -27,7 +27,7 @@ from codex_async.store import TaskStore
 
 REPOSITORY = "solost475/codex-async"
 DAY = 24 * 60 * 60
-PACKAGE = Path(__file__).resolve().parent
+PACKAGE = Path(__file__).parent
 MAX_WHEEL = 8 * 1024 * 1024
 
 
@@ -166,9 +166,9 @@ def _result(status: str, message: str) -> dict:
 def _apply(home: Path, store: TaskStore, settings: dict, release: tuple[str, str, str]) -> dict:
     version = release[0]
     package = Path(settings["package"])
-    local = package == home / "codex-async" / "app" / "codex_async"
+    local = package == home.resolve() / "codex-async" / "app" / "codex_async"
     if not local and (
-        package != PACKAGE or package.parent.name not in ("site-packages", "dist-packages")
+        package != PACKAGE.resolve() or package.parent.name not in ("site-packages", "dist-packages")
     ):
         raise ValueError("Run the installer to update a source checkout.")
     with tempfile.TemporaryDirectory(dir=package.parent if local else None) as temp:
@@ -221,7 +221,7 @@ def check(
         if background:
             if settings["mode"] == "off" or time.time() - settings["last_check"] < DAY:
                 return _result("idle", "No check due.")
-            if Path(settings["package"]) != PACKAGE:
+            if Path(settings["package"]) != PACKAGE.resolve():
                 return _result("idle", "Another installation owns this update policy.")
         if not check_only:
             if _busy(conn):
@@ -255,7 +255,7 @@ def schedule(home: Path, store: TaskStore) -> None:
         if not settings or settings["mode"] == "off" or time.time() - settings["last_check"] < DAY:
             return
         if (
-            Path(settings["package"]) != PACKAGE
+            Path(settings["package"]) != PACKAGE.resolve()
             or Path(settings["state_dir"]) != store.db_path.parent.resolve()
         ):
             return

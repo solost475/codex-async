@@ -30,7 +30,9 @@ class UpdateTests(unittest.TestCase):
         self.asset = f"codex_async-{self.new}-py3-none-any.whl"
         self.release = (self.new, self.asset, "sha256:unused")
         self.policy("auto")
-        package = mock.patch.object(updater, "PACKAGE", self.package)
+        # Exercise aliases such as Windows short paths and /var on macOS on every host.
+        alias = self.package.parent / ".." / "app" / self.package.name
+        package = mock.patch.object(updater, "PACKAGE", alias)
         package.start()
         self.addCleanup(package.stop)
 
