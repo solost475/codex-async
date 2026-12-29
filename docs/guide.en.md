@@ -21,11 +21,11 @@ If your shell cannot find the command, add the launcher directory to `PATH`. Use
 Choose one package manager. On Windows, use `python` in place of `python3` in the examples below.
 
 ```bash
-uv tool install git+https://github.com/Solost475/codex-async.git
+uv tool install git+https://github.com/solost475/codex-async.git
 ```
 
 ```bash
-python3 -m pip install git+https://github.com/Solost475/codex-async.git
+python3 -m pip install git+https://github.com/solost475/codex-async.git
 ```
 
 Then install the skill and check the setup.
@@ -256,6 +256,8 @@ codex-async steps --history --json
 </details>
 
 ## Troubleshooting
+
+An armed wakeup means delivery is scheduled. Confirm that the original conversation actually returns the correct Python version and exit code. If delivery fails, check `codex-async steps` and the local `logs/wakeup.log`. A `thread/resume rejected` entry can indicate that the local App Server cannot resume the target conversation. Verify the original output first. After restoring access, use `codex-async recover` to retry delivery without running the command again.
 
 | Symptom | What to check |
 | --- | --- |

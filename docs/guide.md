@@ -21,11 +21,11 @@
 任选一种包管理器。Windows 上可将下方示例中的 `python3` 换成 `python`。
 
 ```bash
-uv tool install git+https://github.com/Solost475/codex-async.git
+uv tool install git+https://github.com/solost475/codex-async.git
 ```
 
 ```bash
-python3 -m pip install git+https://github.com/Solost475/codex-async.git
+python3 -m pip install git+https://github.com/solost475/codex-async.git
 ```
 
 然后安装技能并检查环境。
@@ -60,7 +60,7 @@ codex-async doctor
 启动后结束当前回合，等结果回来再告诉我 Python 版本和退出码。
 ```
 
-启动信息中的 `reactive wakeup armed` 表示已启用自动唤醒。Codex 收到内部回执后会在本地核实版本号和退出码，最后在原对话回答。你也可以让 Codex 直接执行等效命令，Windows 上将 `python3` 换成 `python`。
+启动信息中的 `reactive wakeup armed` 表示已安排发送完成通知。看到原对话自动返回正确的版本号和退出码，才能确认整条路径可用。Codex 收到内部回执后会在本地核实版本号和退出码，最后在原对话回答。你也可以让 Codex 直接执行等效命令，Windows 上将 `python3` 换成 `python`。
 
 ```bash
 codex-async run --wait-ms 0 --name python-version -- python3 --version
@@ -261,6 +261,7 @@ codex-async steps --history --json
 | --- | --- |
 | 找不到 `codex-async` | 把 `~/.local/bin` 加入 `PATH` 后运行 `codex-async doctor`。Windows 启动脚本位于 `%USERPROFILE%\.local\bin\codex-async.cmd`。 |
 | 任务完成了，对话还没继续 | 让 Codex 在目标对话里运行 `codex-async doctor`，检查线程 ID、技能和本机服务。单独使用 CLI 时，可用 `codex app-server daemon start` 启动服务。 |
+| 任务完成但回执投递失败 | 在原对话检查 `codex-async steps` 和本地 `logs/wakeup.log`。若出现 `thread/resume rejected`，请确认当前客户端和本机 App Server 可以访问同一个对话。先核对原任务的输出，恢复连接后再用 `codex-async recover` 补投，避免重复执行命令。 |
 | 看不到进度卡片 | 在新对话中让 Codex 用 `show_progress` 显示已有计划。若工具缺失，检查 `progress_card` 和客户端的 MCP Apps 支持。 |
 | 会话或监督进程意外中断 | 在原对话里先运行 `codex-async steps --history`，再运行 `codex-async recover`。恢复操作只补投待发送或明确失败的事件，避免重跑原命令。 |
 | 回执显示 `queued_only` | 消息已入队，但 CLI 唤醒对话时有警告。重新打开目标对话。 |

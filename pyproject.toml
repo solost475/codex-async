@@ -29,9 +29,9 @@ classifiers = [
 codex-async = "codex_async.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Solost475/codex-async"
-Repository = "https://github.com/Solost475/codex-async"
-Issues = "https://github.com/Solost475/codex-async/issues"
+Homepage = "https://github.com/solost475/codex-async"
+Repository = "https://github.com/solost475/codex-async"
+Issues = "https://github.com/solost475/codex-async/issues"
 
 [tool.setuptools.packages.find]
 include = ["codex_async*"]
