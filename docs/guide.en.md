@@ -6,13 +6,13 @@
 
 ## Installation options
 
-Start with the [installation steps](../README.en.md#installation). You’ll need Git, Python 3.10+, and a signed-in Codex CLI. Silent wakeups require support for `codex app-server proxy` and `turn/start.toolOutput`.
+Start with the [installation steps](../README.en.md#installation). You’ll need Git, Python 3.10+, and a signed-in Codex CLI. Resuming a turn requires support for `codex app-server proxy` and `turn/start.toolOutput`. Keep the bundled MCP service enabled for in-turn waits when Desktop owns the conversation.
 
 Choose the commands for the environment where Codex runs. The installer sets up the CLI and [Codex skill](../codex_async/skill_template/SKILL.md), then runs `codex-async doctor`. The project uses only the Python standard library.
 
 **Install once for all your projects.** The default setup appends a removable handoff preference to your `$CODEX_HOME/AGENTS.md`, or to the active `AGENTS.override.md` if present. New Codex conversations receive guidance to look for a completion signal before asking you to reply “done.” Detection depends on the task, permissions and client capabilities. [Codex user instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md)
 
-The installer registers the local `codex_async` card through `codex mcp add`. After upgrading, start a new conversation and check `progress_card` in `codex-async doctor`. Both `install.py` and `codex-async install-skill` accept `--no-card` to skip the card and `--no-guidance` to skip the user preference.
+The installer registers the local `codex_async` card through `codex mcp add`. After upgrading, start a new conversation and check `progress_card` in `codex-async doctor`. Both `install.py` and `codex-async install-skill` accept `--no-card` to skip the card and in-turn waiting tool and `--no-guidance` to skip the user preference.
 
 If your shell cannot find the command, add the launcher directory to `PATH`. Use `~/.local/bin` on macOS and Linux or `%USERPROFILE%\.local\bin` on Windows.
 
@@ -57,7 +57,7 @@ Send this prompt in a Codex chat in any project. If `$codex-async` is missing, r
 
 ```text
 Use $codex-async to check my Python version in the background with --wait-ms 0.
-End the turn after launch. When the result arrives, report the Python version and exit code.
+Follow the launcher's wait instructions, then report the Python version and exit code.
 ```
 
 Look for `reactive wakeup armed` in the launch output. Codex receives an internal receipt, checks the Python version and exit code locally, then answers in the original conversation. You can also ask Codex to run the equivalent command directly. On Windows, replace `python3` with `python`.
@@ -151,7 +151,9 @@ When a step needs your input, the skill looks for an observable completion signa
 
 > I'll export the data manually. When I save report.csv in this directory, check the columns and row count, then summarize the data.
 
-Codex arms the observer before asking you to act. The original conversation resumes to check the saved file. Existing files, empty files and unrelated changes do not count as success.
+Codex arms the observer before asking you to act. Save or move a nonempty file to the specified path. Once the file settles, Codex checks it in the original conversation. Existing files, empty files and unrelated changes do not count as success.
+
+When the desktop app owns the thread, the bundled `codex_async.wait_for_wakeup` tool waits for one event in the current turn. The app may still show an active turn. Your machine handles the wait even when you collapse the progress card. Check `in_turn_wait` in `codex-async doctor` to verify setup.
 
 | Action | Example | Trigger |
 | --- | --- | --- |
@@ -205,7 +207,7 @@ The [supervisor](../codex_async/supervisor.py) waits for process exit through th
 
 The [native client](../codex_async/app_server.py) sends a short receipt as tool output via `turn/start.toolOutput` through `codex app-server proxy`. An idle conversation resumes, and an active turn can receive the queued result. [Codex App Server reference](https://learn.chatgpt.com/docs/app-server)
 
-`CODEX_ASYNC_TRANSPORT` defaults to `auto`. If the local listener is offline, the worker tries to start a local App Server and reconnect. Set `native` to use an existing service only. Both modes send tool results exclusively. A confirmed delivery failure leaves the result on disk for `codex-async recover`. Only explicit `queue` mode sends `codex-async result NUMBER` as a chat message. The dispatcher filters late receipts for already verified steps before sending.
+`CODEX_ASYNC_TRANSPORT` defaults to `auto`. When the local App Server has the current thread loaded, Codex can end the turn and resume on completion. When another process owns the thread, the launcher returns `[AWAIT_WAKEUP]` or a JSON `next_action` so the assistant can call the waiting tool once in the current turn. Both routes share a local receipt and handle early results. In-turn waiting requires the bundled MCP service. Set `native` to use only native delivery or `queue` to send receipts as chat messages.
 
 The [progress card](../codex_async/progress.html) reads steps, status, timing and exit codes from a local stdio service. While visible, it uses an app-only tool to wait for file events and checks process health when renewing the subscription. Display updates require no model calls. Previously sent chat text is static. Live updates start with the newly created card.
 
@@ -263,6 +265,7 @@ An armed wakeup means delivery is scheduled. Confirm that the original conversat
 | --- | --- |
 | The shell can't find `codex-async` | Add `~/.local/bin` to `PATH` and run `codex-async doctor`. The Windows launcher is `%USERPROFILE%\.local\bin\codex-async.cmd`. |
 | The job ran but the chat stayed idle | Ask Codex to run `codex-async doctor` inside the target session. Check the thread ID, skill, and daemon on that host. For a standalone CLI setup, start the daemon with `codex app-server daemon start`. |
+| The file arrived but the card says “Ready for review” and “Wakeup failed” | In the original conversation, ask Codex to run `codex-async recover` once and read the returned receipt. An `active_writer` error means the desktop app still owns the thread. Verify the file already on disk. |
 | Progress card missing | Ask Codex in a new conversation to display the existing plan with `show_progress`. If the tool is missing, check `progress_card` and the client’s MCP Apps support. |
 | A session or supervisor stopped unexpectedly | Run `codex-async steps --history`, then `codex-async recover` in the original thread. Recovery retries pending or failed deliveries without rerunning the command. |
 | A receipt shows `queued_only` | The CLI queued the message and reported a resume warning. Reopen the target thread. |

@@ -163,6 +163,24 @@ def current_path(db_path: Path, thread_id: str) -> Path:
     return db_path.parent / "plans" / "current" / f"{key}.md"
 
 
+def signal_path(db_path: Path, thread_id: str) -> Path:
+    key = current_path(db_path, thread_id).stem
+    return db_path.parent / "locks" / f"wake-{key}"
+
+
+def signal_waiters(db_path: Path, thread_id: str | None) -> None:
+    """Notify a waiting tool after commit. SQLite, not the signal, owns the result."""
+    if not thread_id:
+        return
+    path = signal_path(db_path, thread_id)
+    try:
+        if path.exists():
+            _replace(path, "")
+    except OSError:
+        # Native delivery still runs if the local subscriber disappeared.
+        pass
+
+
 def _state(steps: list[dict], active: list[dict], recent: list[dict]) -> str:
     if any(s["status"] == "waiting_for_user" for s in steps):
         return "waiting_for_user"
@@ -232,6 +250,17 @@ def overview(
         ),
         None,
     )
+    if delivery == "failed":
+        failed = conn.execute(
+            """SELECT e.payload_json FROM wakeup_events e
+               LEFT JOIN tasks t ON e.task_id=t.task_id
+               JOIN plan_members m ON m.job_id=COALESCE(e.batch_id,t.batch_id,e.task_id)
+               JOIN plan_snapshots s ON s.revision=m.revision
+               WHERE s.plan_id=? AND e.status='failed' ORDER BY e.event_id DESC LIMIT 1""",
+            (row["plan_id"],),
+        ).fetchone()
+        if failed and json.loads(failed["payload_json"]).get("reason") == "active_writer":
+            delivery = "active_writer"
     updated_at = max(
         [row["created_at"]]
         + [t["finished_at"] or t["started_at"] or t["created_at"] for t in recent]

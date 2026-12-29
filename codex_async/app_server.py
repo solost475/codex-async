@@ -27,6 +27,10 @@ class Rejected(Exception):
     """The server explicitly rejected an RPC."""
 
 
+class ActiveWriter(Rejected):
+    """Another Codex server owns the thread, even if its last turn is idle."""
+
+
 class Offline(OSError):
     """The proxy could not connect to the local control socket."""
 
@@ -115,20 +119,27 @@ class AppServer:
             if response.get("id") != self.request_id or "method" in response:
                 continue
             if "error" in response:
-                raise Rejected(f"{method} rejected: {response['error'].get('code')}")
+                error = response["error"]
+                if (method == "thread/resume" and error.get("code") == -32600
+                        and "already has an active writer" in str(error.get("message", ""))):
+                    raise ActiveWriter("thread/resume rejected: another app owns the thread (-32600)")
+                raise Rejected(f"{method} rejected: {error.get('code')}")
             return response["result"]
 
-    def deliver(self, thread_id: str, message: str) -> str:
-        # Resume only when needed. A live Desktop turn may already own the thread.
+    def has_thread(self, thread_id: str) -> bool:
+        """Probe ownership without resuming or starting a turn."""
         params: dict[str, Any] = {"limit": 100}
         while True:
             page = self.call("thread/loaded/list", params)
             if thread_id in page["data"]:
-                break
+                return True
             if not page.get("nextCursor"):
-                self.call("thread/resume", {"threadId": thread_id, "excludeTurns": True})
-                break
+                return False
             params["cursor"] = page["nextCursor"]
+
+    def deliver(self, thread_id: str, message: str) -> str:
+        if not self.has_thread(thread_id):
+            self.call("thread/resume", {"threadId": thread_id, "excludeTurns": True})
 
         try:
             response = self.call(

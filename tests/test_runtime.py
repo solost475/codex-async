@@ -11,11 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from codex_async import app_server, card
+from codex_async import app_server, card, cli, progress
 from codex_async.paths import get_db_path
 from codex_async.steps import advance, inspect_plan, read_plan, update_steps, update_with_report, wait_for_change
 from codex_async.store import TaskStore
-from codex_async.wakeup import _deliver, flush_thread_wakeups, format_result
+from codex_async.wakeup import _deliver, flush_thread_wakeups, format_result, wait_for_wakeup
 
 
 class PlanRuntimeTests(unittest.TestCase):
@@ -254,6 +254,137 @@ class PlanRuntimeTests(unittest.TestCase):
         self.assertEqual(plan["events"][0]["attempts"], 2)
         self.assertEqual(plan["events"][0]["receipt"]["turn_id"], "turn2")
 
+    def test_owner_can_pick_up_an_early_file_arrival_after_writer_rejection(self) -> None:
+        self.task("moved", kind="file")
+        self.store.record_task_finish("moved", exit_code=0)
+        with (
+            mock.patch.dict(os.environ, {"CODEX_ASYNC_TRANSPORT": "auto"}),
+            mock.patch("codex_async.wakeup.app_server.connect") as connect,
+            mock.patch("codex_async.wakeup.deliver_codex_queue") as queue,
+        ):
+            client = connect.return_value.__enter__.return_value
+            client.deliver.side_effect = app_server.ActiveWriter("another app owns the thread")
+            self.assertFalse(flush_thread_wakeups(
+                self.store, self.root, thread_id="owner", codex_bin="codex", codex_home=None,
+                debounce_sec=0,
+            ))
+            queue.assert_not_called()
+        plan = read_plan(self.store, thread_id="owner")
+        self.assertEqual((plan["health"], plan["delivery_issue"]), ("ready_for_review", "active_writer"))
+        with self.assertRaises(ValueError):
+            self.store.take_for_turn("wrong-owner", "moved")
+        args = {"thread_id": "owner", "job_id": "moved"}
+        result = card.tool_result(self.store, {"name": "wait_for_wakeup", "arguments": args})
+        receipt = result["content"][0]["text"]
+        self.assertRegex(receipt, r"^codex-async result [0-9]+$")
+        events = self.store.delivery_events("owner", int(receipt.split()[-1]))
+        self.assertIn("Verify the saved artifact", format_result(self.store, events))
+        self.assertEqual(json.loads(events[0]["payload_json"]), {"transport": "mcp"})
+        self.assertIsNone(read_plan(self.store, thread_id="owner")["delivery_issue"])
+        self.assertEqual(self.store.take_for_turn("owner", "moved"), ([], False))
+        self.assertEqual(self.store.recover_events("owner", lambda _: False), {})
+
+    def test_waiter_handles_dispatch_in_flight_without_guessing_at_lost_ack(self) -> None:
+        self.task("sent")
+        self.store.record_task_finish("sent", exit_code=0)
+        self.assertTrue(self.store.try_acquire_wakeup_lease("owner", "test", os.getpid()))
+        pending = self.store.claim_pending_wakeups("owner", "test")
+        self.assertEqual(self.store.take_for_turn("owner", "sent"), ([], True))
+        self.store.finalize_wakeup_events(pending, status="uncertain", attempts=1, receipt={})
+        self.assertEqual(self.store.take_for_turn("owner", "sent"), ([], False))
+
+    def test_recover_in_original_turn_returns_legacy_failure_once(self) -> None:
+        self.task("saved", kind="file")
+        self.store.record_task_finish("saved", exit_code=0)
+        with mock.patch("codex_async.wakeup._deliver", return_value=(
+            "failed", 1, {"transport": "native"}, "thread/resume rejected: -32600"
+        )):
+            flush_thread_wakeups(
+                self.store, self.root, thread_id="owner", codex_bin=None, codex_home=None, debounce_sec=0
+            )
+        args = cli.build_parser().parse_args(["recover", "--json"])
+        with (
+            mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "owner", "CODEX_ASYNC_TRANSPORT": "auto"}),
+            mock.patch("codex_async.cli.proxy_owns_thread", return_value=False),
+            mock.patch("codex_async.cli.flush_thread_wakeups") as flush,
+            mock.patch("codex_async.cli._emit") as emit,
+        ):
+            self.assertEqual(cli._cmd_recover(args, self.store, self.root), 0)
+            self.assertEqual(emit.call_args.args[0]["next_action"], "codex-async result 1")
+            self.assertEqual(cli._cmd_recover(args, self.store, self.root), 0)
+            self.assertNotIn("next_action", emit.call_args.args[0])
+            flush.assert_not_called()
+        self.assertEqual(self.store.delivery_events("owner", 1)[0]["status"], "sent")
+        self.assertIsNone(read_plan(self.store, thread_id="owner")["delivery_issue"])
+
+    def test_separate_waiters_do_not_consume_each_others_failed_group(self) -> None:
+        for job_id in ("one", "two"):
+            self.task(job_id)
+            self.store.record_task_finish(job_id, exit_code=0)
+        with mock.patch("codex_async.wakeup._deliver", return_value=("failed", 1, {}, "offline")):
+            flush_thread_wakeups(
+                self.store, self.root, thread_id="owner", codex_bin=None, codex_home=None, debounce_sec=0,
+            )
+        for job_id in ("one", "two"):
+            events, pending = self.store.take_for_turn("owner", job_id)
+            self.assertFalse(pending)
+            resolved = self.store.delivery_events("owner", events[0]["event_id"])
+            self.assertEqual([row["task_id"] for row in resolved], [job_id])
+
+    def test_batch_waits_for_the_barrier_and_a_reminder_keeps_the_final_receipt(self) -> None:
+        self.store.create_batch(
+            batch_id="group", name="batch", thread_id="owner", codex_home=None, codex_bin=None,
+            wake_mode="all", total_count=2, notify_timeout_sec=5,
+        )
+        for name in ("one", "two"):
+            self.task(name, batch_id="group", wakeup_enabled=False)
+        self.store.record_task_finish("one", exit_code=0)
+        self.assertEqual(self.store.take_for_turn("owner", "group"), ([], True))
+        self.assertTrue(self.store.enqueue_timeout("group", batch=True))
+        reminder, _ = self.store.take_for_turn("owner", "group")
+        self.assertEqual([e["event_type"] for e in reminder], ["batch_timeout"])
+        self.store.record_task_finish("two", exit_code=0)
+        final, _ = self.store.take_for_turn("owner", "group")
+        self.assertEqual([e["event_type"] for e in final], ["batch_done"])
+        self.assertEqual(self.store.take_for_turn("owner", "group"), ([], False))
+
+    def test_cancelled_wait_does_not_consume_later_delivery(self) -> None:
+        self.task("later")
+        cancelled = threading.Event()
+
+        def stop():
+            cancelled.set()
+            progress.signal_waiters(self.store.db_path, "owner")
+
+        timer = threading.Timer(0.1, stop)
+        timer.start()
+        try:
+            response = wait_for_wakeup(self.store, "owner", "later", cancelled, timeout=3)
+        finally:
+            timer.join()
+        self.assertEqual(response, "Wait cancelled.")
+        self.store.record_task_finish("later", exit_code=0)
+        self.assertEqual(self.store.get_task("later")["wakeup_status"], "queued")
+
+    def test_launch_chooses_in_turn_only_for_own_unshared_thread(self) -> None:
+        job = self.task("observer", kind="file")
+        with (
+            mock.patch.dict(os.environ, {"CODEX_ASYNC_TRANSPORT": "auto", "CODEX_THREAD_ID": "owner"}),
+            mock.patch("codex_async.cli.integration.can_wait_in_turn", return_value=True),
+            mock.patch("codex_async.cli.proxy_owns_thread") as owns,
+        ):
+            for shared in (True, False):
+                owns.return_value = shared
+                lines = ["[ASYNC_TASK_STARTED]"]
+                payload = {}
+                cli._continuation(job, self.root, payload, lines)
+                self.assertEqual(lines[0] == "[AWAIT_WAKEUP]", not shared)
+                self.assertEqual("next_action" in payload, not shared)
+            with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "other"}):
+                lines = ["[ASYNC_TASK_STARTED]"]
+                cli._continuation(job, self.root, {}, lines)
+                self.assertEqual(lines[0], "[ASYNC_TASK_STARTED]")
+
     def test_expired_reminder_and_cancelled_delivery_are_suppressed(self) -> None:
         self.task("reminder")
         self.store.mark_task_running("reminder", supervisor_pid=1, child_pid=2)
@@ -373,6 +504,16 @@ class PlanRuntimeTests(unittest.TestCase):
 
 
 class NativeTransportTests(unittest.TestCase):
+    def test_active_writer_is_specific_to_the_resume_error_and_never_echoes_details(self) -> None:
+        client = app_server.AppServer(io.BytesIO(), io.BytesIO())
+        for i, message in enumerate(["thread abc already has an active writer", "private path"], 1):
+            reply = {"id": i, "error": {"code": -32600, "message": message}}
+            with mock.patch.object(client, "_receive", return_value=reply):
+                with self.assertRaises(app_server.Rejected) as raised:
+                    client.call("thread/resume", {"threadId": "abc"})
+                self.assertEqual(isinstance(raised.exception, app_server.ActiveWriter), i == 1)
+                self.assertNotIn(message, str(raised.exception))
+
     def test_tool_output_uses_empty_user_input_and_resumes_only_unloaded_threads(self) -> None:
         for loaded in (True, False):
             with self.subTest(loaded=loaded):

@@ -23,6 +23,7 @@ from .paths import (
     is_windows,
     is_wsl,
     read_bounded_log,
+    resolve_codex_bin,
 )
 from .proc import (
     CREATE_NO_WINDOW,
@@ -42,7 +43,7 @@ from .subagent import (
     launch_supervisor_for_task,
     prepare_subagent_task,
 )
-from .wakeup import flush_thread_wakeups, format_result, probe_daemon_status
+from .wakeup import flush_thread_wakeups, format_result, probe_daemon_status, proxy_owns_thread
 
 _YIELD = (
     "End the turn quietly while waiting. Only interrupt for required user input. "
@@ -73,6 +74,27 @@ def _attach_plan(store: TaskStore, payload: dict[str, Any], lines: list[str]) ->
         payload["plan"] = plan
         lines.append(render_plan(plan, limit=6))
         lines.append(f"report_path: {plan['report_path']}")
+
+
+def _continuation(job: dict, state_dir: Path, payload: dict, lines: list[str]) -> None:
+    """Keep the originating turn available when the background proxy cannot own it."""
+    thread_id = job["thread_id"]
+    if (
+        os.environ.get("CODEX_ASYNC_TRANSPORT", "auto") == "auto"
+        and thread_id == _resolve_thread_id(None)
+        and integration.can_wait_in_turn(get_codex_home(job["codex_home"]), state_dir, finish_upgrade=True)
+        and not proxy_owns_thread(job)
+    ):
+        args = {"thread_id": thread_id, "job_id": job.get("task_id") or job["batch_id"]}
+        tool = "codex_async.wait_for_wakeup"
+        payload["next_action"] = {"tool": tool, "arguments": args}
+        lines[0] = "[AWAIT_WAKEUP]"
+        lines.append(
+            f"Before ending this turn call {tool} once with {json.dumps(args)}. "
+            "Wait for the result here, then continue silently."
+        )
+    else:
+        lines.append(_YIELD)
 
 
 def _cmd_run(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> int:
@@ -126,7 +148,10 @@ def _cmd_resume(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> 
     response = send_control_request(Path(task["control_path"]), {"action": "resume", "revision": args.after})
     if not response.get("ok"):
         raise ValueError("Could not resume this stage.")
-    _emit(response, args.json, "Resumed. " + _YIELD)
+    lines = ["Resumed."]
+    if task["wakeup_enabled"]:
+        _continuation(task, state_dir, response, lines)
+    _emit(response, args.json, "\n".join(lines))
     return 0
 
 
@@ -252,8 +277,8 @@ def _submit(
         )
     elif wakeup_enabled:
         if wait_config:
-            lines.append("Give the user only the instruction needed to complete their action.")
-        lines.append(_YIELD)
+            lines.append("First give the user the required action in a short progress message.")
+        _continuation(cur, state_dir, payload, lines)
     _emit(payload, args.json, "\n".join(lines))
     return 0
 
@@ -352,7 +377,7 @@ def _cmd_agent(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> i
     ]
     _attach_plan(store, payload, lines)
     if wakeup_enabled:
-        lines.append(_YIELD)
+        _continuation(cur, state_dir, payload, lines)
     _emit(payload, args.json, "\n".join(lines))
     return 0
 
@@ -427,7 +452,7 @@ def _cmd_batch(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> i
         lines.append(f"  - {t['task_id']} [{t['kind']}:{label}] log={t['log_path']}{extra}")
     _attach_plan(store, payload, lines)
     if batch["wake_mode"] != "none":
-        lines.append(_YIELD)
+        _continuation(batch, state_dir, payload, lines)
     _emit(payload, args.json, "\n".join(lines))
     return 0
 
@@ -485,15 +510,25 @@ def _cmd_recover(args: argparse.Namespace, store: TaskStore, state_dir: Path) ->
             orphaned.append(task["task_id"])
     counts = store.recover_events(thread_id, is_pid_alive)
     pending = counts.get("pending", 0)
-    ok = not pending or flush_thread_wakeups(
-        store, state_dir, thread_id=thread_id, codex_home=args.codex_home,
-        codex_bin=args.codex_bin, debounce_sec=0,
-    )
+    ok = True
+    receipt = None
+    if pending:
+        owner = {
+            "thread_id": thread_id, "codex_home": args.codex_home,
+            "codex_bin": resolve_codex_bin(explicit=args.codex_bin, codex_home=args.codex_home),
+        }
+        if (not args.thread and os.environ.get("CODEX_ASYNC_TRANSPORT", "auto") == "auto"
+                and not proxy_owns_thread(owner)):
+            receipt = store.collect_recovery(thread_id)
+        else:
+            ok = flush_thread_wakeups(store, state_dir, **owner, debounce_sec=0)
     payload = {
         "thread_id": thread_id, "orphaned": orphaned, "pending_before_dispatch": pending,
         "uncertain": counts.get("uncertain", 0), "queued_only": counts.get("queued_only", 0),
         "dispatch_ok": ok,
     }
+    if receipt is not None:
+        payload["next_action"] = f"codex-async result {receipt}"
     _emit(payload, args.json, " ".join(f"{k}={v}" for k, v in payload.items()))
     return 0 if ok else 1
 
@@ -821,6 +856,7 @@ def _cmd_doctor(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> 
         "daemon_error": daemon["error"],
         "skill_installed": skill_path.is_file(),
         "progress_card": integration.card_registered(codex_home),
+        "in_turn_wait": integration.can_wait_in_turn(codex_home, state_dir),
         "skill_path": str(skill_path),
         "handoff_guidance": integration.guidance_installed(codex_home),
         "guidance_path": str(integration.instructions_path(codex_home)),
@@ -849,6 +885,7 @@ def _cmd_doctor(args: argparse.Namespace, store: TaskStore, state_dir: Path) -> 
             f"- CODEX_THREAD_ID: {info['codex_thread_id_env'] or '(unset outside a Codex turn)'}",
             f"- skill_installed: {info['skill_installed']} ({info['skill_path']})",
             f"- progress_card:   {info['progress_card']}",
+            f"- in_turn_wait:    {info['in_turn_wait']}",
             f"- handoff_guidance: {info['handoff_guidance']} ({info['guidance_path']})",
             f"- cli_on_path:     {info['cli_on_path'] or 'NOT ON PATH'}",
             f"- recent_wakeups:  {len(recent_wakeups)}",

@@ -697,6 +697,7 @@ class TaskStore:
                             ready_batch = b_after
 
         progress.refresh_job(self, task_id)
+        progress.signal_waiters(self.db_path, updated_task["thread_id"])
         return updated_task, ready_batch
 
     @staticmethod
@@ -785,58 +786,116 @@ class TaskStore:
                 (time.time() + 150, thread_id, owner_token),
             ).rowcount:
                 return []
-            rows = conn.execute(
-                """
-                SELECT e.*, t.status AS task_status, b.status AS batch_status,
-                       t.consumed_by, t.kind, t.batch_id AS parent_batch,
-                       t.is_daemon, t.cancel_requested AS task_cancelled,
-                       b.cancel_requested AS batch_cancelled
-                FROM wakeup_events e
-                LEFT JOIN tasks t ON t.task_id=e.task_id
-                LEFT JOIN batches b ON b.batch_id=e.batch_id
-                WHERE e.thread_id=? AND e.status='pending' ORDER BY e.event_id
-                """,
-                (thread_id,),
-            ).fetchall()
-            valid = []
-            for row in rows:
-                state = row["task_status"] if row["task_id"] else row["batch_status"]
-                stale = (
-                    not state or row["task_cancelled"] or row["batch_cancelled"]
-                    or row["is_daemon"] or row["consumed_by"]
-                    or (row["event_type"].endswith("_timeout") and state != "running")
-                    or (row["event_type"] == "task_input" and state in TERMINAL_TASK_STATUSES)
-                )
-                if not stale and self._already_reviewed(conn, row):
-                    stale = True
-                    if row["task_id"]:
-                        conn.execute(
-                            "UPDATE tasks SET wakeup_status='suppressed_reviewed', consumed_by='review' "
-                            "WHERE task_id=?", (row["task_id"],),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE batches SET wakeup_status='suppressed_reviewed' WHERE batch_id=?",
-                            (row["batch_id"],),
-                        )
-                conn.execute(
-                    "UPDATE wakeup_events SET status=? WHERE event_id=?",
-                    ("dropped" if stale else "processing", row["event_id"]),
-                )
-                if not stale:
-                    valid.append(dict(row))
-            if valid:
-                # A callback can arrive before the transport acknowledges delivery.
-                # Publish the exact group first, excluding interleaved or dropped events.
-                conn.executemany(
-                    "INSERT OR REPLACE INTO delivery_members(event_id,receipt_id) VALUES(?,?)",
-                    [(event["event_id"], valid[0]["event_id"]) for event in valid],
-                )
-            else:
+            valid = self._claim_events(conn, thread_id)
+            if not valid:
                 # Closing the empty-queue/lease-release race prevents lost late arrivals.
                 conn.execute("DELETE FROM wakeup_leases WHERE thread_id=? AND owner_token=?",
                              (thread_id, owner_token))
             return valid
+
+    def _claim_events(
+        self, conn: sqlite3.Connection, thread_id: str, job_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            """
+            SELECT e.*, t.status AS task_status, b.status AS batch_status,
+                   t.consumed_by, t.kind, t.batch_id AS parent_batch,
+                   t.is_daemon, t.cancel_requested AS task_cancelled,
+                   b.cancel_requested AS batch_cancelled
+            FROM wakeup_events e
+            LEFT JOIN tasks t ON t.task_id=e.task_id
+            LEFT JOIN batches b ON b.batch_id=e.batch_id
+            WHERE e.thread_id=:thread AND e.status IN ('pending','failed') AND (
+                (:job IS NULL AND e.status='pending') OR
+                :job=e.task_id OR :job=e.batch_id OR :job=t.batch_id
+            ) ORDER BY e.event_id
+            """,
+            {"thread": thread_id, "job": job_id},
+        ).fetchall()
+        valid = []
+        for row in rows:
+            state = row["task_status"] if row["task_id"] else row["batch_status"]
+            stale = (
+                not state or row["task_cancelled"] or row["batch_cancelled"]
+                or row["is_daemon"] or row["consumed_by"]
+                or (row["event_type"].endswith("_timeout") and state != "running")
+                or (row["event_type"] == "task_input" and state in TERMINAL_TASK_STATUSES)
+            )
+            if not stale and self._already_reviewed(conn, row):
+                stale = True
+                if row["task_id"]:
+                    conn.execute(
+                        "UPDATE tasks SET wakeup_status='suppressed_reviewed', consumed_by='review' "
+                        "WHERE task_id=?", (row["task_id"],),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE batches SET wakeup_status='suppressed_reviewed' WHERE batch_id=?",
+                        (row["batch_id"],),
+                    )
+            conn.execute(
+                "UPDATE wakeup_events SET status=? WHERE event_id=?",
+                ("dropped" if stale else "processing", row["event_id"]),
+            )
+            if not stale:
+                valid.append(dict(row))
+        if valid:
+            # A callback can arrive before the transport acknowledges delivery.
+            # Publish the exact group first, excluding interleaved or dropped events.
+            # A failed native group can later be collected one job at a time.
+            if valid[0]["attempts"]:
+                conn.execute(
+                    "DELETE FROM delivery_members WHERE receipt_id=? AND event_id IN "
+                    "(SELECT event_id FROM wakeup_events WHERE status IN ('pending','failed','dropped'))",
+                    (valid[0]["event_id"],),
+                )
+            conn.executemany(
+                "INSERT OR REPLACE INTO delivery_members(event_id,receipt_id) VALUES(?,?)",
+                [(event["event_id"], valid[0]["event_id"]) for event in valid],
+            )
+        return valid
+
+    def take_for_turn(self, thread_id: str, job_id: str) -> tuple[list[dict], bool]:
+        """Race the native dispatcher atomically. Never replay an ambiguous delivery."""
+        with self.transaction() as conn:
+            job = conn.execute(
+                "SELECT status, cancel_requested, wakeup_enabled AS enabled FROM tasks "
+                "WHERE thread_id=? AND task_id=? UNION ALL "
+                "SELECT status, cancel_requested, wake_mode!='none' AS enabled FROM batches "
+                "WHERE thread_id=? AND batch_id=?",
+                (thread_id, job_id, thread_id, job_id),
+            ).fetchone()
+            if not job or not job["enabled"]:
+                raise ValueError("Expected a wakeup-enabled job in the originating thread.")
+            if job["cancel_requested"]:
+                return [], False
+            events = self._claim_events(conn, thread_id, job_id)
+            if events:
+                self._record_delivery(conn, events, "sent", 1, {"transport": "mcp"}, None)
+            elif job["status"] not in ("starting", "running"):
+                # The dispatcher may already be waiting for the turn/start acknowledgement.
+                pending = conn.execute(
+                    "SELECT 1 FROM wakeup_events e LEFT JOIN tasks t USING(task_id) "
+                    "WHERE e.thread_id=? AND e.status='processing' AND "
+                    "(e.task_id=? OR e.batch_id=? OR t.batch_id=?)",
+                    (thread_id, job_id, job_id, job_id),
+                ).fetchone()
+                return [], bool(pending)
+        if events:
+            progress.refresh_job(self, job_id)
+        return events, not events
+
+    def collect_recovery(self, thread_id: str) -> int | None:
+        """Return rearmed results to an already active owner without starting another turn."""
+        with self.transaction() as conn:
+            events = self._claim_events(conn, thread_id)
+            if not events:
+                return None
+            self._record_delivery(conn, events, "sent", 1, {"transport": "recover"}, None)
+        for job in {e["task_id"] or e["batch_id"] for e in events}:
+            progress.refresh_job(self, job)
+        progress.signal_waiters(self.db_path, thread_id)
+        return events[0]["event_id"]
 
     def delivery_events(self, thread_id: str, receipt_id: int) -> list[dict[str, Any]]:
         """Resolve a receipt inside its originating thread without consuming it."""
@@ -854,28 +913,39 @@ class TaskStore:
         self, events: list[dict[str, Any]], *, status: str, attempts: int,
         receipt: dict[str, Any], error: Optional[str] = None,
     ) -> None:
-        sent = status in ("sent", "queued_only")
         with self.transaction() as conn:
-            for event in events:
-                conn.execute(
-                    """
-                    UPDATE wakeup_events SET status=?, attempts=attempts+?, last_error=?,
-                        sent_at=?, payload_json=? WHERE event_id=?
-                    """,
-                    (status, attempts, error, time.time() if sent else None,
-                     json.dumps({**json.loads(event["payload_json"]), **receipt}), event["event_id"]),
-                )
-                if event["event_type"] == "task_exit":
-                    conn.execute(
-                        "UPDATE tasks SET wakeup_status=?, consumed_by=CASE WHEN ? THEN "
-                        "COALESCE(consumed_by,'wakeup') ELSE consumed_by END WHERE task_id=?",
-                        (status, int(sent), event["task_id"]),
-                    )
-                elif event["event_type"] == "batch_done":
-                    conn.execute("UPDATE batches SET wakeup_status=? WHERE batch_id=?",
-                                 (status, event["batch_id"]))
+            self._record_delivery(conn, events, status, attempts, receipt, error)
         for job in {e["task_id"] or e["batch_id"] for e in events}:
             progress.refresh_job(self, job)
+        if events:
+            progress.signal_waiters(self.db_path, events[0]["thread_id"])
+
+    @staticmethod
+    def _record_delivery(
+        conn: sqlite3.Connection, events: list[dict], status: str, attempts: int,
+        receipt: dict[str, Any], error: str | None,
+    ) -> None:
+        sent = status in ("sent", "queued_only")
+        for event in events:
+            payload = json.loads(event["payload_json"])
+            payload.pop("reason", None)
+            conn.execute(
+                """
+                UPDATE wakeup_events SET status=?, attempts=attempts+?, last_error=?,
+                    sent_at=?, payload_json=? WHERE event_id=?
+                """,
+                (status, attempts, error, time.time() if sent else None,
+                 json.dumps({**payload, **receipt}), event["event_id"]),
+            )
+            if event["event_type"] == "task_exit":
+                conn.execute(
+                    "UPDATE tasks SET wakeup_status=?, consumed_by=CASE WHEN ? THEN "
+                    "COALESCE(consumed_by,'wakeup') ELSE consumed_by END WHERE task_id=?",
+                    (status, int(sent), event["task_id"]),
+                )
+            elif event["event_type"] == "batch_done":
+                conn.execute("UPDATE batches SET wakeup_status=? WHERE batch_id=?",
+                             (status, event["batch_id"]))
 
     def recent_wakeup_events(self, limit: int = 10) -> list[dict[str, Any]]:
         with closing(self._connect()) as conn:

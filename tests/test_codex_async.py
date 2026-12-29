@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -16,10 +17,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from codex_async import integration
 from codex_async.paths import _is_windows_interop_path, get_db_path, read_bounded_log
 from codex_async.proc import is_pid_alive, send_control_request
 from codex_async.store import TaskStore
-from codex_async.wakeup import format_result
+from codex_async.wakeup import format_result, wait_for_wakeup
 
 FAKE_CODEX_SCRIPT = textwrap.dedent(
     """\
@@ -124,6 +126,7 @@ class CodexAsyncTestCase(unittest.TestCase):
         *args: str,
         thread_id: str = "thread-test-001",
         debounce_sec: float = 0.2,
+        transport: str = "queue",
         check: bool = False,
         stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -132,7 +135,7 @@ class CodexAsyncTestCase(unittest.TestCase):
         env["CODEX_HOME"] = str(self.codex_home)
         env["CODEX_ASYNC_HOME"] = str(self.state_dir)
         env["CODEX_THREAD_ID"] = thread_id
-        env["CODEX_ASYNC_TRANSPORT"] = "queue"  # The fake Codex process implements the CLI queue.
+        env["CODEX_ASYNC_TRANSPORT"] = transport
         env["CODEX_ASYNC_DEBOUNCE_SEC"] = str(debounce_sec)
         env["CODEX_ASYNC_MAX_DEBOUNCE_SEC"] = str(max(debounce_sec * 2.5, 0.5))
         env["FAKE_CODEX_LOG"] = str(self.fake_log)
@@ -686,6 +689,43 @@ class CodexAsyncTestCase(unittest.TestCase):
         self.assertEqual(task["exit_code"], 0)
         for private in (path.name, "private file contents"):
             self.assertNotIn(private, result.stdout + json.dumps(events) + json.dumps(task))
+
+    def test_file_moved_into_target_returns_to_the_original_tool(self) -> None:
+        # The fake CLI has no shared app server. A separate Desktop owner can
+        # still use its registered local tool without queueing a chat message.
+        (self.codex_home / "config.toml").write_text("[mcp_servers.codex_async]\n")
+        marker = self.codex_home / "codex-async" / "progress-server.json"
+        marker.parent.mkdir()
+        marker.write_text(json.dumps({
+            "transport": {"args": ["-I", "card.py", str(self.state_dir)]},
+            "tool_timeout_sec": integration.TOOL_TIMEOUT,
+        }))
+        source = self.tmp_dir / "report.csv"
+        source.write_bytes(b"fixture\n")
+        target = self.tmp_dir / "destination" / "report.csv"
+        target.parent.mkdir()
+        result = self.run_cli(
+            "wait-for", "--file", str(target), "--timeout", "10", "--json",
+            transport="auto", check=True,
+        )
+        action = json.loads(result.stdout)["next_action"]
+        self.assertEqual(action["tool"], "codex_async.wait_for_wakeup")
+        store = TaskStore(get_db_path(self.state_dir))
+        move = threading.Timer(0.1, source.replace, args=(target,))
+        move.start()
+        try:
+            receipt = wait_for_wakeup(store, **action["arguments"], cancelled=threading.Event(), timeout=12)
+        finally:
+            move.join()
+        self.assertRegex(receipt, r"^codex-async result [0-9]+$")
+        details = self.run_cli("result", receipt.split()[-1], check=True)
+        self.assertIn("Verify the saved artifact", details.stdout)
+        self.assertNotIn("fixture", details.stdout)
+        self.assertEqual(target.read_bytes(), b"fixture\n")
+        events = store.recent_wakeup_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(json.loads(events[0]["payload_json"]), {"transport": "mcp"})
+        self.assertEqual(self.read_wakeups(), [])
 
     def test_user_wait_times_out_on_an_unchanged_file(self) -> None:
         path = self.tmp_dir / "already-there"

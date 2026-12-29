@@ -6,12 +6,13 @@ import http.client
 import json
 import os
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from . import app_server, handoff
+from . import app_server, handoff, local_events, progress
 from .paths import (
     build_codex_argv,
     format_duration,
@@ -254,6 +255,41 @@ def format_wakeup_message(events: list[dict[str, Any]]) -> str:
     return f"codex-async result {int(events[0]['event_id'])}"
 
 
+def proxy_owns_thread(job: dict[str, Any]) -> bool:
+    """The CLI proxy and the Desktop process can serve different sets of threads."""
+    if not job.get("codex_bin"):
+        return False
+    try:
+        with app_server.connect(job["codex_bin"], job["codex_home"], timeout=2.0) as client:
+            return client.has_thread(job["thread_id"])
+    except (OSError, ValueError, KeyError, http.client.HTTPException, app_server.Rejected):
+        return False
+
+
+def wait_for_wakeup(
+    store: TaskStore, thread_id: str, job_id: str, cancelled: threading.Event,
+    *, timeout: float = 86460,
+) -> str:
+    """Return one receipt over the original MCP call when Desktop owns the writer."""
+    path = progress.signal_path(store.db_path, thread_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    deadline = time.monotonic() + timeout
+    # Subscribe before checking for a result. An early exit is already in SQLite;
+    # a later commit signals this wait even if the progress card isn't visible.
+    with local_events.file_changes(path) as changed:
+        while not cancelled.is_set():
+            events, pending = store.take_for_turn(thread_id, job_id)
+            if events:
+                return format_wakeup_message(events)
+            if not pending:
+                return "Wait closed. Check the original plan once before continuing."
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not changed(remaining):
+                return "Wait expired. Check this job once and reconnect if it is still running."
+    return "Wait cancelled."
+
+
 def _result_status(store: TaskStore, event: dict[str, Any]) -> str:
     """Return enough information to choose the next check without opening logs."""
     if event["batch_id"]:
@@ -420,6 +456,9 @@ def _deliver(
             return "sent", 1, {"transport": "native", "turn_id": turn_id}, None
         except app_server.Unconfirmed as exc:
             return "uncertain", 1, {"transport": "native"}, str(exc)
+        except app_server.ActiveWriter as exc:
+            _append_wakeup_log(audit_log, str(exc))
+            return "failed", 1, {"transport": "native", "reason": "active_writer"}, str(exc)
         except (OSError, ValueError, KeyError, http.client.HTTPException, app_server.Rejected) as exc:
             reason = f"App Server unavailable: {exc}"
             _append_wakeup_log(audit_log, reason)
@@ -451,6 +490,7 @@ def flush_thread_wakeups(
 ) -> bool:
     """Coordinate debounce & single-flight delivery of pending wakeup events for `thread_id`.
     If another worker already owns the lease for this thread, return cleanly so it merges our event."""
+    progress.signal_waiters(store.db_path, thread_id)
     owner_token = uuid.uuid4().hex
     owner_pid = os.getpid()
     if not store.try_acquire_wakeup_lease(

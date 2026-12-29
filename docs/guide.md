@@ -6,13 +6,13 @@
 
 ## 安装选项
 
-首次安装请参照[首页的安装步骤](../README.md#安装)。准备好 Git、Python 3.10+ 和已登录的 Codex CLI。静默唤醒需要 CLI 支持 `codex app-server proxy` 和 `turn/start.toolOutput`。
+首次安装请参照[首页的安装步骤](../README.md#安装)。准备好 Git、Python 3.10+ 和已登录的 Codex CLI。跨回合唤醒需要 CLI 支持 `codex app-server proxy` 和 `turn/start.toolOutput`。桌面端独占对话时，保留默认安装的 MCP 服务即可在当前回合等待。
 
 在运行 Codex 的环境中选择对应命令。安装脚本会配置命令行工具和 [Codex 技能](../codex_async/skill_template/SKILL.md)，并自动运行 `codex-async doctor`。项目只依赖 Python 标准库。
 
 **安装一次，跨项目使用。** 默认安装会在当前用户的 `$CODEX_HOME/AGENTS.md` 追加一段可移除的交接偏好。如果有生效的 `AGENTS.override.md`，则写入该文件。在新对话里，Codex 会收到提示，在请你回复“好了”之前先尝试自动检测。是否能启动监听取决于任务、权限和客户端能力。[Codex 用户级指令](https://learn.chatgpt.com/docs/agent-configuration/agents-md)
 
-安装程序通过 `codex mcp add` 注册本地 `codex_async` 进度卡片。升级后开启新对话，运行 `codex-async doctor` 查看 `progress_card` 是否已注册。`install.py` 和 `codex-async install-skill` 都支持 `--no-card` 跳过卡片、`--no-guidance` 跳过用户级偏好。
+安装程序通过 `codex mcp add` 注册本地 `codex_async` 进度卡片。升级后开启新对话，运行 `codex-async doctor` 查看 `progress_card` 是否已注册。`install.py` 和 `codex-async install-skill` 都支持 `--no-card` 跳过进度卡片和回合内等待工具、`--no-guidance` 跳过用户级偏好。
 
 如果终端找不到命令，请将启动脚本所在目录加入 `PATH`。macOS 和 Linux 使用 `~/.local/bin`，Windows 使用 `%USERPROFILE%\.local\bin`。
 
@@ -57,7 +57,7 @@ codex-async doctor
 
 ```text
 用 $codex-async 在后台查询本机 Python 版本，设置 --wait-ms 0。
-启动后结束当前回合，等结果回来再告诉我 Python 版本和退出码。
+按启动器返回的方式等结果，再告诉我 Python 版本和退出码。
 ```
 
 启动信息中的 `reactive wakeup armed` 表示已安排发送完成通知。看到原对话自动返回正确的版本号和退出码，才能确认整条路径可用。Codex 收到内部回执后会在本地核实版本号和退出码，最后在原对话回答。你也可以让 Codex 直接执行等效命令，Windows 上将 `python3` 换成 `python`。
@@ -151,7 +151,9 @@ codex-async agent --role "Code reviewer" --sandbox read-only \
 
 > 我要手动导出数据。等我把文件保存到当前目录的 report.csv 后，检查列名和行数，再生成摘要。
 
-Codex 会先启动监听，再请你操作。文件保存后，原对话自动恢复并检查文件。旧文件、空文件和其他文件的变化都不会直接触发成功。
+Codex 会先启动监听，再请你操作。把非空文件保存或移动到指定路径，等文件稳定后，Codex 会在原对话里核对内容。旧文件、空文件和其他文件的变化都不会直接触发成功。
+
+当桌面端独占对话时，默认安装的 `codex_async.wait_for_wakeup` 工具会在当前回合等一次事件。此时界面可能仍显示正在处理。等待由本机负责，进度卡片可以收起。运行 `codex-async doctor` 可检查 `in_turn_wait` 是否已启用。
 
 | 操作 | 命令示例 | 触发条件 |
 | --- | --- | --- |
@@ -205,7 +207,7 @@ codex-async kill-batch BATCH_ID
 
 [原生客户端](../codex_async/app_server.py) 通过 `codex app-server proxy` 调用 `turn/start.toolOutput`，将简短回执作为工具输出送回对话。空闲对话会被唤醒，正在执行的回合会收到排队的结果。[Codex App Server 文档](https://learn.chatgpt.com/docs/app-server)
 
-`CODEX_ASYNC_TRANSPORT` 默认使用 `auto`。本地监听器离线时，程序尝试启动本机 App Server 并重新连接。设为 `native` 可以只连接已有服务。两种模式都只投递工具结果。投递明确失败时，结果保留在本机，使用 `codex-async recover` 补投。只有显式选择 `queue` 才会调用文字队列并在聊天里显示 `codex-async result NUMBER`。已验收步骤的迟到回执会在发送前被过滤。
+`CODEX_ASYNC_TRANSPORT` 默认为 `auto`。当本地 App Server 已加载当前对话时，Codex 可以结束回合，等后台唤醒。对话由其他进程管理时，启动器会返回 `[AWAIT_WAKEUP]` 或 JSON 的 `next_action`，让助手在当前回合调用一次等待工具。两条路径共用本地回执，先到的结果也能被接收。这个功能需要安装自带的 MCP 服务。显式设置 `native` 只使用原生投递，`queue` 会将简短回执作为聊天消息发送。
 
 [进度卡片](../codex_async/progress.html) 通过本机标准输入输出服务读取步骤、状态、时长和退出码。显示期间，卡片使用应用专用工具等待文件变更，定期续订时核对进程状态。更新画面无需调用模型。已发送的普通聊天文字是静态记录，实时刷新从新建的卡片生效。
 
@@ -262,6 +264,7 @@ codex-async steps --history --json
 | 找不到 `codex-async` | 把 `~/.local/bin` 加入 `PATH` 后运行 `codex-async doctor`。Windows 启动脚本位于 `%USERPROFILE%\.local\bin\codex-async.cmd`。 |
 | 任务完成了，对话还没继续 | 让 Codex 在目标对话里运行 `codex-async doctor`，检查线程 ID、技能和本机服务。单独使用 CLI 时，可用 `codex app-server daemon start` 启动服务。 |
 | 任务完成但回执投递失败 | 在原对话检查 `codex-async steps` 和本地 `logs/wakeup.log`。若出现 `thread/resume rejected`，请确认当前客户端和本机 App Server 可以访问同一个对话。先核对原任务的输出，恢复连接后再用 `codex-async recover` 补投，避免重复执行命令。 |
+| 文件已到，卡片显示“等待验收”和“唤醒失败” | 在原对话里让 Codex 运行一次 `codex-async recover` 并读取返回的回执。若出现 `active_writer`，表示桌面端仍持有对话写入权。直接复核已经保存的文件即可。 |
 | 看不到进度卡片 | 在新对话中让 Codex 用 `show_progress` 显示已有计划。若工具缺失，检查 `progress_card` 和客户端的 MCP Apps 支持。 |
 | 会话或监督进程意外中断 | 在原对话里先运行 `codex-async steps --history`，再运行 `codex-async recover`。恢复操作只补投待发送或明确失败的事件，避免重跑原命令。 |
 | 回执显示 `queued_only` | 消息已入队，但 CLI 唤醒对话时有警告。重新打开目标对话。 |

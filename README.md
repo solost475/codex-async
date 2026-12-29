@@ -12,7 +12,7 @@
 
 ## 安装
 
-需要 Git、Python 3.10+ 和已登录的 Codex CLI。运行时只使用 Python 标准库。静默唤醒需要支持 `codex app-server proxy` 和 `turn/start.toolOutput`，且本机服务能访问目标对话。[检查兼容性](docs/guide.md#后台任务)
+需要 Git、Python 3.10+ 和已登录的 Codex CLI。运行时只使用 Python 标准库。跨回合唤醒需要本机 App Server 能接管对话。桌面端独占对话时，默认安装的 MCP 工具会在当前回合等待结果。[检查兼容性](docs/guide.md#后台任务)
 
 **推荐直接把下面这段话发给 Codex。**
 
@@ -51,7 +51,7 @@ python3 install.py
 <details>
 <summary>安装会改哪些文件？如何撤销？</summary>
 
-安装器会安装本地 CLI 和技能，注册 MCP 进度卡片，并在用户级 Codex 指令文件中追加一段可移除的偏好。安装时可用 `--no-card` 跳过卡片、`--no-guidance` 跳过指令变更、`--update-mode 3` 关闭自动检查。任务日志和历史默认保存在 `$CODEX_HOME/codex-async`。在仓库中运行 `python3 install.py --uninstall` 即可卸载，Windows 用 `python`。默认保留历史。[安装选项](docs/guide.md#安装选项) · [卸载说明](docs/guide.md#卸载)
+安装器会安装本地 CLI 和技能，注册 MCP 进度卡片，并在用户级 Codex 指令文件中追加一段可移除的偏好。安装时可用 `--no-card` 跳过卡片和回合内等待工具、`--no-guidance` 跳过指令变更、`--update-mode 3` 关闭自动检查。任务日志和历史默认保存在 `$CODEX_HOME/codex-async`。在仓库中运行 `python3 install.py --uninstall` 即可卸载，Windows 用 `python`。默认保留历史。[安装选项](docs/guide.md#安装选项) · [卸载说明](docs/guide.md#卸载)
 
 </details>
 
@@ -70,7 +70,7 @@ python3 install.py
 
 > 用 $codex-async 等我把 report.csv 保存到当前目录。监听启动后提醒我保存。文件到了，找出重复订单号，按订单号只保留第一条，告诉我合计金额变了多少。不要修改文件。
 
-看到保存提示后，把订单表保存为当前目录下的 `report.csv`。Codex 会回到原对话核对订单。
+看到提示后，在当前目录保存 `report.csv`，或将同名文件移入该目录。文件稳定后，Codex 会在原对话核对订单。
 
 文件和进程监听支持 Windows、macOS 和 Linux。网页和窗口监听目前需要 Windows 桌面，浏览器支持 Chrome 和 Edge。操作完成只触发复核，需要你授权的步骤仍会暂停。[更多等待方式](docs/guide.md#等你完成操作后继续) · [并行任务](docs/guide.md#并行任务)
 

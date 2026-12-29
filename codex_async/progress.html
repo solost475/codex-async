@@ -274,8 +274,15 @@
       if (data.last_error_exit != null) notes.push(label("退出码 ", "Exit code ") + data.last_error_exit);
     }
     if (data.delivery_issue) {
-      notes.push(data.delivery_issue === "failed" ? label("唤醒失败，可用 codex-async recover 恢复", "Wakeup failed. Run codex-async recover")
-        : label("唤醒待确认", "Wakeup unconfirmed"));
+      if (data.delivery_issue === "active_writer") {
+        notes.push(label("结果已保存。桌面端正在管理这段对话，请在原对话中发送“继续”。",
+          "Result saved. The desktop app owns this conversation. Send “Continue” in the original chat."));
+      } else if (data.delivery_issue === "failed") {
+        notes.push(label("结果已保存，唤醒失败。可在原对话中运行 codex-async recover。",
+          "Result saved. Wakeup failed. Run codex-async recover in the original chat."));
+      } else {
+        notes.push(label("唤醒待确认", "Wakeup unconfirmed"));
+      }
     }
     if (data.superseded) notes.push(label("历史计划", "Earlier plan"));
     el("#note").textContent = notes.join(" · ");
@@ -334,7 +341,7 @@
     follow();
   });
   request("ui/initialize", {
-    appInfo: {name: "codex-async", version: "0.9.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
+    appInfo: {name: "codex-async", version: "0.10.0"}, appCapabilities: {}, protocolVersion: "2026-01-26"
   }).then(() => {
     send("ui/notifications/initialized", {});
     new ResizeObserver(() => send("ui/notifications/size-changed", {

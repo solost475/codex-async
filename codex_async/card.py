@@ -13,15 +13,16 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from codex_async import __version__
-from codex_async import updater
+from codex_async import progress, updater
 from codex_async.paths import get_db_path
 from codex_async.steps import inspect_plan, wait_for_change
 from codex_async.store import TaskStore
+from codex_async.wakeup import wait_for_wakeup
 
-URI = "ui://codex-async/checklist-v2.html"
-LEGACY_URI = "ui://codex-async/checklist-v1.html"
+URI = "ui://codex-async/checklist-v3.html"
+LEGACY_URIS = ("ui://codex-async/checklist-v1.html", "ui://codex-async/checklist-v2.html")
 RESOURCE = {"uri": URI, "name": "Task progress", "mimeType": "text/html;profile=mcp-app"}
-PLAN = {"type": "string", "minLength": 1, "maxLength": 128}
+IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
 TOOLS = [
     {
         "name": "show_progress",
@@ -31,7 +32,7 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"plan_id": PLAN},
+            "properties": {"plan_id": IDENTIFIER},
             "required": ["plan_id"],
             "additionalProperties": False,
         },
@@ -46,12 +47,28 @@ TOOLS = [
         "description": "For the inline card only. Wait for one checklist change.",
         "inputSchema": {
             "type": "object",
-            "properties": {"plan_id": PLAN, "version": {"type": "string"}},
+            "properties": {"plan_id": IDENTIFIER, "version": {"type": "string"}},
             "required": ["plan_id", "version"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
         "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "wait_for_wakeup",
+        "description": (
+            "When codex-async prints [AWAIT_WAKEUP], call this once before ending the turn. "
+            "Give any required user instruction first. Wait for the existing job without polling, "
+            "then handle its receipt silently in the original conversation."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"thread_id": IDENTIFIER, "job_id": IDENTIFIER},
+            "required": ["thread_id", "job_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        "_meta": {"ui": {"visibility": ["model"]}},
     },
 ]
 
@@ -82,9 +99,15 @@ def frame(plan: dict) -> dict:
     return data
 
 
-def tool_result(store: TaskStore, params: dict) -> dict:
+def tool_result(store: TaskStore, params: dict, cancelled: threading.Event | None = None) -> dict:
     name = params.get("name")
     args = params.get("arguments") or {}
+    if name == "wait_for_wakeup":
+        owner, job = args.get("thread_id"), args.get("job_id")
+        if not all(isinstance(x, str) and 0 < len(x) <= 128 for x in (owner, job)):
+            raise ValueError("Expected a thread ID and a job ID.")
+        receipt = wait_for_wakeup(store, owner, job, cancelled or threading.Event())
+        return {"content": [{"type": "text", "text": receipt}]}
     key = args.get("plan_id")
     if name not in ("show_progress", "await_progress") or not isinstance(key, str) or not key:
         raise ValueError("Expected a progress tool and a plan ID")
@@ -99,7 +122,7 @@ def tool_result(store: TaskStore, params: dict) -> dict:
     return {"structuredContent": data, "content": [{"type": "text", "text": summary}]}
 
 
-def request(store: TaskStore, method: str, params: dict) -> dict:
+def request(store: TaskStore, method: str, params: dict, cancelled: threading.Event | None = None) -> dict:
     if method == "initialize":
         return {
             "protocolVersion": params.get("protocolVersion", "2025-11-25"),
@@ -114,7 +137,7 @@ def request(store: TaskStore, method: str, params: dict) -> dict:
         return {"resources": [RESOURCE]}
     if method == "resources/templates/list":
         return {"resourceTemplates": []}
-    if method == "resources/read" and params.get("uri") in (URI, LEGACY_URI):
+    if method == "resources/read" and params.get("uri") in (URI, *LEGACY_URIS):
         html = Path(__file__).with_name("progress.html").read_text(encoding="utf-8")
         return {
             "contents": [
@@ -127,7 +150,7 @@ def request(store: TaskStore, method: str, params: dict) -> dict:
             ]
         }
     if method == "tools/call":
-        return tool_result(store, params)
+        return tool_result(store, params, cancelled)
     raise LookupError(method)
 
 
@@ -142,11 +165,12 @@ def _schedule_updates(home: Path, store: TaskStore) -> None:
 def serve(store: TaskStore) -> None:
     lock = threading.Lock()
     slots = threading.BoundedSemaphore(16)
+    waits: dict[int | str, tuple[threading.Event, str]] = {}
 
-    def respond(message: dict) -> None:
+    def respond(message: dict, cancelled: threading.Event | None = None) -> None:
         response = {"jsonrpc": "2.0", "id": message["id"]}
         try:
-            response["result"] = request(store, message["method"], message.get("params") or {})
+            response["result"] = request(store, message["method"], message.get("params") or {}, cancelled)
         except LookupError:
             response["error"] = {"code": -32601, "message": "Unknown method or resource"}
         except (ValueError, TypeError, AttributeError):
@@ -156,10 +180,12 @@ def serve(store: TaskStore) -> None:
         with lock:
             print(json.dumps(response), flush=True)
 
-    def background(message: dict) -> None:
+    def background(message: dict, cancelled: threading.Event | None) -> None:
         try:
-            respond(message)
+            respond(message, cancelled)
         finally:
+            with lock:
+                waits.pop(message["id"], None)
             slots.release()
 
     for line in sys.stdin.buffer:
@@ -167,17 +193,33 @@ def serve(store: TaskStore) -> None:
             message = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(message, dict) or "id" not in message or "method" not in message:
+        if not isinstance(message, dict) or "method" not in message:
             continue
         params = message.get("params")
+        if message["method"] == "notifications/cancelled" and isinstance(params, dict):
+            with lock:
+                wait = waits.get(params.get("requestId"))
+            if wait:
+                wait[0].set()
+                progress.signal_waiters(store.db_path, wait[1])
+            continue
+        if "id" not in message:
+            continue
         if (
             message["method"] == "tools/call"
             and isinstance(params, dict)
-            and params.get("name") == "await_progress"
+            and params.get("name") in ("await_progress", "wait_for_wakeup")
         ):
             # Keep pings, other conversations and resource reads independent of long waits.
             if slots.acquire(blocking=False):
-                threading.Thread(target=background, args=(message,), daemon=True).start()
+                cancelled = None
+                if params.get("name") == "wait_for_wakeup":
+                    cancelled = threading.Event()
+                    args = params.get("arguments")
+                    if isinstance(args, dict) and isinstance(args.get("thread_id"), str):
+                        with lock:
+                            waits[message["id"]] = (cancelled, args["thread_id"])
+                threading.Thread(target=background, args=(message, cancelled), daemon=True).start()
             else:
                 with lock:
                     print(

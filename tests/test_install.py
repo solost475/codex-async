@@ -108,6 +108,30 @@ class InstallationTests(unittest.TestCase):
         info = self.skill_command("install-skill", "--agent", "--update-mode", "off")
         self.assertEqual(info["update_mode"], "off")
 
+    def test_automatic_upgrade_finishes_the_old_installers_timeout_migration_once(self) -> None:
+        state = self.home / "codex-async"
+        state.mkdir()
+        marker = state / "progress-server.json"
+        (self.home / "config.toml").write_text("[mcp_servers.codex_async]\n")
+        entry = Path(integration.__file__).with_name("card.py")
+        registration = {"transport": {
+            "command": sys.executable, "args": ["-I", str(entry), str(state), str(self.home)],
+            "env": {"CODEX_ASYNC_CARD_VERSION": integration.__version__},
+        }}
+        marker.write_text(json.dumps(registration))
+
+        def configure(*args, **kwargs):
+            marker.write_text(json.dumps(dict(registration, tool_timeout_sec=integration.TOOL_TIMEOUT)))
+            return True
+
+        with mock.patch.object(integration, "configure_card", side_effect=configure) as repair:
+            self.assertFalse(integration.can_wait_in_turn(self.home, state))
+            self.assertFalse(integration.can_wait_in_turn(self.home, self.project, finish_upgrade=True))
+            repair.assert_not_called()
+            for _ in range(2):
+                self.assertTrue(integration.can_wait_in_turn(self.home, state, finish_upgrade=True))
+            repair.assert_called_once()
+
     def test_upgrade_refreshes_the_live_card_at_the_same_install_path(self) -> None:
         marker = self.home / "codex-async" / "progress-server.json"
         marker.parent.mkdir()
@@ -121,11 +145,12 @@ class InstallationTests(unittest.TestCase):
         previous = json.dumps({"transport": transport})
         marker.write_text(previous)
         transport["env"]["CODEX_ASYNC_CARD_VERSION"] = "0.9.0"
-        upgraded = json.dumps({"transport": transport})
+        upgraded = json.dumps({"transport": transport, "tool_timeout_sec": integration.TOOL_TIMEOUT})
         with (
             mock.patch.object(integration, "resolve_codex_bin", return_value="codex"),
             mock.patch.object(integration, "get_daemon_socket_path", return_value=self.home),
             mock.patch.object(integration.app_server, "connect") as connect,
+            mock.patch.object(integration, "_set_tool_timeout") as configure_timeout,
             mock.patch.object(integration.subprocess, "run", side_effect=[
                 mock.Mock(stdout=text) for text in (previous, "", upgraded, upgraded)
             ]) as run,
@@ -135,6 +160,9 @@ class InstallationTests(unittest.TestCase):
                     self.home, enabled=True, script=script, version="0.9.0"
                 ))
             self.assertIn("CODEX_ASYNC_CARD_VERSION=0.9.0", run.call_args_list[1].args[0])
+            configure_timeout.assert_called_once_with("codex", self.home)
+            self.assertTrue(integration.can_wait_in_turn(self.home, self.home / "codex-async"))
+            self.assertFalse(integration.can_wait_in_turn(self.home, self.project))
             connect.return_value.__enter__.return_value.call.assert_called_once_with(
                 "config/mcpServer/reload", None
             )
@@ -151,12 +179,14 @@ class InstallationTests(unittest.TestCase):
             )
             return json.loads(proc.stdout)["result"]
 
-        show, wait = call("tools/list", {})["tools"]
+        show, wait, receive = call("tools/list", {})["tools"]
         self.assertEqual(wait["_meta"]["ui"]["visibility"], ["app"])
+        self.assertEqual(receive["name"], "wait_for_wakeup")
+        self.assertEqual(receive["_meta"]["ui"]["visibility"], ["model"])
         uri = show["_meta"]["ui"]["resourceUri"]
         resource = call("resources/read", {"uri": uri})["contents"][0]
-        legacy = "ui://codex-async/checklist-v1.html"
-        self.assertEqual(call("resources/read", {"uri": legacy})["contents"][0]["uri"], legacy)
+        for legacy in ("ui://codex-async/checklist-v1.html", "ui://codex-async/checklist-v2.html"):
+            self.assertEqual(call("resources/read", {"uri": legacy})["contents"][0]["uri"], legacy)
         self.assertEqual(resource["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/notifications/tool-result", resource["text"])
         self.assertIn("await_progress", resource["text"])

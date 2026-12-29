@@ -55,7 +55,7 @@ Default to automatic detection for every observable human handoff. Decide what e
 
 Use only an authorized, non-sensitive target. Keep credentials, private paths, browser redirects and account details out of plan titles. Prefer `steps` for a progress check. For a missing, ambiguous or inaccessible signal, use the smallest necessary manual handoff. A choice, declaration, transaction consent or other explicit approval must come from the user.
 
-Once armed, give a short instruction describing what the user should do and which signal will resume the chat. Finish any required browser handoff and end the turn. Avoid requesting a completion reply. The default timeout is 900 seconds. Set `--timeout` to fit the task. Each thread has one pending human handoff at a time.
+Once armed, give a short instruction describing the action and the expected signal. Finish any required browser handoff. Follow the launch result below. On `[AWAIT_WAKEUP]`, send the instruction in commentary, then call the waiting tool in this turn. Avoid requesting a completion reply. The default timeout is 900 seconds. Set `--timeout` to fit the task. Each thread has one pending human handoff at a time.
 
 When the signal arrives, verify the actual outcome and account against the latest user instructions. File stability, process exit and visible controls are cues to recheck. Continue the remaining authorized work once verified. On timeout, cancellation or observation failure, keep the step open. If the user already replied or changed direction, cancel the pending observer and reconcile any late event before acting.
 
@@ -65,7 +65,7 @@ On a Windows desktop with Chrome or Edge, prefer an event-driven handoff when th
 
 1. Identify the login origin, expected landing URL and a visible, enabled control unique to the signed-in view. Use stable, non-personal accessible names. Strip redirect queries and fragments. Keep credentials, codes, account identifiers and browser data out of commands and chat.
 2. While the login tab is selected, arm `codex-async wait-login --login-origin https://login.example.org --url https://console.example.org/resources --marker "Manage resources"` with the actual values. Use `--browser msedge` for Edge. Repeat `--marker` to require multiple controls.
-3. On an armed background result, finish the browser's normal handoff to the user, ask them to sign in on that tab, and end the turn. The observer sends one event. An inline success goes straight to verification. If the host, tab, marker, or delivery channel is unavailable, explain that a manual reply is needed.
+3. On an armed result, finish the browser's normal handoff to the user, ask them to sign in on that tab, and follow the indicated wait mode. An inline success goes straight to verification. If the host, tab, marker, or delivery channel is unavailable, explain that a manual reply is needed.
 4. On a ready signal, recheck the original tab, intended account, session and latest request with the normal browser tool. Resume only the outstanding authorized action. Leave separate approvals, such as data backup declarations or transaction confirmations, to the user. A timeout, closed window or failed check keeps the login step open.
 5. If the user replies or changes direction first, cancel a pending observer with `codex-async kill TASK_ID`. Reconcile any late result with completed work to avoid repeating an action.
 
@@ -75,14 +75,15 @@ On a Windows desktop with Chrome or Edge, prefer an event-driven handoff when th
    - Builds, test suites, training/eval runs, heavy scripts, package installs, large downloads -> `codex-async run`.
    - Dev servers, watchers, tunnels -> `codex-async run --daemon`.
    - Independent background investigations/implementations -> `codex-async agent` or `codex-async batch`.
-2. **Immediately suspend after async handoff**:
+2. **Use the wait mode returned by the launcher**:
+   - `[AWAIT_WAKEUP]` or JSON `next_action.tool=codex_async.wait_for_wakeup` means the original turn must receive the result directly. After any required user instruction, call the MCP tool `codex_async.wait_for_wakeup` with the exact `thread_id` and `job_id` from the launch result. Discover it if deferred. Keep the call open until the event arrives. Read its `codex-async result NUMBER` receipt once in this thread, verify the outcome and continue. Use the same wait after a reminder or an approved pipeline resume if work is still pending. If the tool is unavailable or interrupted, recheck the original job once and surface the need for manual continuation if blocked.
    - Once `[ASYNC_TASK_STARTED]`, `[ASYNC_SUBAGENT_STARTED]` or `[ASYNC_BATCH_STARTED]` is armed and no independent work remains, end the turn quietly. Only interrupt for required user input.
    - **NEVER** call `sleep`, `write_stdin` polling loops, `tail -f`, or repeated `codex-async status` checks to wait for completion. The detached supervisor delivers a `codex_async.task_notification` tool result to the originating thread. Only explicit `CODEX_ASYNC_TRANSPORT=queue` uses chat messages. Keep the default silent transport. A timeout reminder is a one-time prompt to check whether the job needs input.
 3. **Protect context on wakeup**:
    - Legacy `[codex-async wakeup]` and `[codex-async reminder]` messages follow the same quiet reporting rules. Use the user's latest instructions to determine scope.
    - Match the task ID and plan revision. Check the exit code, expected artifacts and any newer user instructions. For a failure, keep the step open and diagnose it. For a retry, retain the same plan. A superseded result belongs to its original objective.
    - After verification mark the step done, advance the next step and execute it in this turn. Continue until the objective is done, a dependency is still running, or user input is necessary. A timeout or a partial result can leave other work pending. Yield again while waiting.
-   - After a restart, use `codex-async steps --history` to restore the plan. For missing deliveries, run `codex-async recover` once for this thread. Reconcile uncertain deliveries with the recorded results before taking further action.
+   - After a restart, use `codex-async steps --history` to restore the plan. For an active writer conflict or a confirmed delivery failure, run `codex-async recover` once inside the original conversation. If it returns a `codex-async result NUMBER` receipt, read that result once, verify the actual outcome and continue. Reconcile uncertain deliveries before taking further action.
    - Only read additional lines via `codex-async logs <task_id> --tail 80` (or the report file path) when you actually need deeper diagnostics. Never dump whole multi-megabyte logs into context.
 
 ## Command Quick Reference

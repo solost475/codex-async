@@ -12,7 +12,7 @@ Codex Desktop clients with inline cards show total elapsed time and each step’
 
 ## Installation
 
-Requires Git, Python 3.10+, and a signed-in Codex CLI. The runtime uses only the Python standard library. Silent wakeups require `codex app-server proxy`, `turn/start.toolOutput`, and a local server that can access the target conversation. [Check compatibility](docs/guide.en.md#background-jobs)
+Requires Git, Python 3.10+, and a signed-in Codex CLI. The runtime uses only the Python standard library. Background wakeups require a local App Server that can resume the thread. When Desktop owns the thread, the bundled MCP tool waits in the current turn. [Check compatibility](docs/guide.en.md#background-jobs)
 
 **The easiest way to install is to paste this into Codex.**
 
@@ -51,7 +51,7 @@ Install once for all your projects. By default, codex-async checks daily for sta
 <details>
 <summary>What changes on my machine? How do I undo it?</summary>
 
-The installer sets up a local CLI and skill, registers an MCP progress card, and appends a removable preference to your user-level Codex instructions. Pass `--no-card` to skip registration, `--no-guidance` to leave your instructions unchanged, or `--update-mode 3` to disable update checks. Logs and history default to `$CODEX_HOME/codex-async`. Run `python3 install.py --uninstall` from the checkout (use `python` on Windows). Uninstalling keeps history by default. [Installation options](docs/guide.en.md#installation-options) · [Uninstall](docs/guide.en.md#uninstall)
+The installer sets up a local CLI and skill, registers an MCP progress card, and appends a removable preference to your user-level Codex instructions. Pass `--no-card` to skip the card and in-turn waiting tool, `--no-guidance` to leave your instructions unchanged, or `--update-mode 3` to disable update checks. Logs and history default to `$CODEX_HOME/codex-async`. Run `python3 install.py --uninstall` from the checkout (use `python` on Windows). Uninstalling keeps history by default. [Installation options](docs/guide.en.md#installation-options) · [Uninstall](docs/guide.en.md#uninstall)
 
 </details>
 
@@ -70,7 +70,7 @@ Open an empty directory in Codex and send this request.
 
 > Use $codex-async to wait for me to save report.csv here. Tell me when the watcher is ready. When the file arrives, find duplicate order IDs, keep the first row for each ID and report the change in the total. Leave the file unchanged.
 
-When prompted, save your file as `report.csv` in that directory. Codex will resume the original conversation and check the orders.
+When prompted, save `report.csv` in that directory or move it there. Once the file settles, Codex checks the orders in the original conversation.
 
 File and process events work on Windows, macOS, and Linux. Browser and window events require a Windows desktop. Supported browsers are Chrome and Edge. An event prompts Codex to verify the result. Actions that require approval still pause for your decision. [Other ways to wait](docs/guide.en.md#resume-after-a-user-action) · [Parallel jobs](docs/guide.en.md#parallel-jobs)
 
