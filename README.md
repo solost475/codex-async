@@ -75,3 +75,8 @@ python3 install.py
 文件和进程监听支持 Windows、macOS 和 Linux。网页和窗口监听目前需要 Windows 桌面，浏览器支持 Chrome 和 Edge。操作完成只触发复核，需要你授权的步骤仍会暂停。[更多等待方式](docs/guide.md#等你完成操作后继续) · [并行任务](docs/guide.md#并行任务)
 
 [常见问题](docs/guide.md#常见问题) · [卸载](docs/guide.md#卸载) · [MIT 许可证](LICENSE)
+
+
+## 友情链接
+
+[LINUX DO](https://linux.do/)
